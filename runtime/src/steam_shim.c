@@ -8,6 +8,8 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <stdbool.h>
+#include <time.h>
 #include "bayo_rt.h"
 
 /* Generic COM/thiscall interface stubs (return 0 / 1 / string) */
@@ -35,13 +37,144 @@ static void sa_GetCurrentLang(XCtx *c, void *u)    { (void)u; static u32 s = 0; 
 static void sa_GetAvailLangs(XCtx *c, void *u)     { (void)u; static u32 s = 0; if (!s) s = bayo_strdup("english,japanese,french,italian,german,spanish"); ret_stdcall(c, s, 0); }
 static void sa_BIsDlcInstalled(XCtx *c, void *u)   { (void)u; ret_stdcall(c, 1, 4); }
 
+/* ----------------------------------------------------------------------------
+ * Steam ID handling for save portability.
+ *
+ * Bayonetta embeds the owner's 64-bit CSteamID at offset 0x20 of system_data
+ * and every dataNN slot, and the loader (xf_00c181a0 / xf_00c180b0) rejects a
+ * save whose ID differs from ISteamUser::GetSteamID() (result code 5).
+ * Saves copied over from Windows therefore failed validation against the old
+ * hardcoded ID 0x0110000100000001.
+ *
+ * We now:
+ *   1. Honour BAYO_STEAM_ID (decimal SteamID64 or 0x-hex) if set.
+ *   2. Otherwise adopt the real SteamID found in the existing saves
+ *      (system_data first, then the newest valid dataNN).
+ *   3. Re-sign any valid save that carries a different ID (backed up first),
+ *      so mixed Windows/macOS save folders all load.
+ * ------------------------------------------------------------------------- */
+#define BAYO_SAVE_MAGIC       0x20090217u
+#define BAYO_SYSDATA_SIZE     0x690u
+#define BAYO_SLOT_SIZE        0x11550u
+#define BAYO_FAKE_STEAM_ID    0x0110000100000001ull
+
+static u64 g_steam_id = 0;
+
+static void save_checksum(const u8 *buf, u32 size, u32 out[3]) {
+    u32 lo = 0, hi = 0, x = 0;
+    for (u32 off = 0x20; off + 4 <= size; off += 4) {
+        u32 w; memcpy(&w, buf + off, 4);
+        lo += w & 0xFFFFu; hi += w >> 16; x ^= w;
+    }
+    out[0] = lo; out[1] = hi; out[2] = x;
+}
+
+/* Reads a save file; returns malloc'd buffer if it is a valid Bayonetta save. */
+static u8 *read_valid_save(const char *path, u32 *out_size, time_t *out_mtime) {
+    struct stat st;
+    if (stat(path, &st) != 0) return NULL;
+    if (st.st_size != BAYO_SYSDATA_SIZE && st.st_size != BAYO_SLOT_SIZE) return NULL;
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    u8 *buf = (u8 *)malloc((size_t)st.st_size);
+    size_t n = buf ? fread(buf, 1, (size_t)st.st_size, f) : 0;
+    fclose(f);
+    if (n != (size_t)st.st_size) { free(buf); return NULL; }
+    u32 magic, ck[3], stored[3];
+    memcpy(&magic, buf, 4);
+    memcpy(stored, buf + 0x0C, 12);
+    save_checksum(buf, (u32)n, ck);
+    if (magic != BAYO_SAVE_MAGIC || memcmp(ck, stored, 12) != 0) { free(buf); return NULL; }
+    *out_size = (u32)n;
+    if (out_mtime) *out_mtime = st.st_mtime;
+    return buf;
+}
+
+static bool is_real_steam_id(u64 id) {
+    /* Individual account in the public universe, excluding our old placeholder. */
+    return (id >> 32) == 0x01100001u && (u32)id != 0 && id != BAYO_FAKE_STEAM_ID;
+}
+
+static void save_name(int idx, char *out, size_t cap) {
+    if (idx < 0) snprintf(out, cap, "system_data");
+    else snprintf(out, cap, "data%02d", idx);
+}
+
+static u64 detect_steam_id_from_saves(void) {
+    u64 best = 0; time_t best_t = 0;
+    for (int i = -1; i < 100; i++) {
+        char nm[32], p[1200];
+        save_name(i, nm, sizeof(nm));
+        snprintf(p, sizeof(p), "%s/%s", g_save_dir, nm);
+        u32 sz; time_t mt;
+        u8 *b = read_valid_save(p, &sz, &mt);
+        if (!b) continue;
+        u64 id; memcpy(&id, b + 0x20, 8);
+        free(b);
+        if (!is_real_steam_id(id)) continue;
+        if (i < 0) return id;                 /* system_data wins */
+        if (!best || mt > best_t) { best = id; best_t = mt; }
+    }
+    return best;
+}
+
+static void resign_foreign_saves(u64 id) {
+    char backup_dir[1200] = {0};
+    for (int i = -1; i < 100; i++) {
+        char nm[32], p[1200];
+        save_name(i, nm, sizeof(nm));
+        snprintf(p, sizeof(p), "%s/%s", g_save_dir, nm);
+        u32 sz;
+        u8 *b = read_valid_save(p, &sz, NULL);
+        if (!b) continue;
+        u64 cur; memcpy(&cur, b + 0x20, 8);
+        if (cur == id) { free(b); continue; }
+        if (!backup_dir[0]) {
+            time_t now = time(NULL); struct tm tmv; localtime_r(&now, &tmv);
+            char ts[32]; strftime(ts, sizeof(ts), "%Y%m%d-%H%M%S", &tmv);
+            snprintf(backup_dir, sizeof(backup_dir), "%s/backup-%s", g_save_dir, ts);
+            mkdir(backup_dir, 0755);
+        }
+        char bp[1300]; snprintf(bp, sizeof(bp), "%s/%s", backup_dir, nm);
+        FILE *bf = fopen(bp, "wb");
+        if (!bf) { free(b); continue; }
+        fwrite(b, 1, sz, bf); fclose(bf);
+        memcpy(b + 0x20, &id, 8);
+        u32 ck[3]; save_checksum(b, sz, ck);
+        memcpy(b + 0x0C, ck, 12);
+        FILE *f = fopen(p, "wb");
+        if (f) { fwrite(b, 1, sz, f); fclose(f); }
+        fprintf(stderr, "[steam] Re-signed %s (SteamID %016llx -> %016llx), original backed up to %s\n",
+                nm, (unsigned long long)cur, (unsigned long long)id, bp);
+        free(b);
+    }
+}
+
+u64 bayo_steam_id(void) {
+    if (g_steam_id) return g_steam_id;
+    const char *env = getenv("BAYO_STEAM_ID");
+    const char *src = "default";
+    if (env && *env) {
+        unsigned long long v = strtoull(env, NULL, 0);
+        if (v) { g_steam_id = (u64)v; src = "BAYO_STEAM_ID"; }
+    }
+    if (!g_steam_id) {
+        u64 id = detect_steam_id_from_saves();
+        if (id) { g_steam_id = id; src = "existing saves"; }
+    }
+    if (!g_steam_id) g_steam_id = BAYO_FAKE_STEAM_ID;
+    fprintf(stderr, "[steam] Using SteamID %016llx (%s)\n", (unsigned long long)g_steam_id, src);
+    resign_foreign_saves(g_steam_id);
+    return g_steam_id;
+}
+
 /* Specific SteamUser019 methods */
 static void su_BLoggedOn(XCtx *c, void *u) { (void)u; ret_stdcall(c, 1, 0); }
 static void su_GetSteamID(XCtx *c, void *u) {
     /* Returns CSteamID via hidden sret pointer in arg0 (MSVC 8-byte struct return) */
     (void)u;
     u32 out = g_arg(c, 0);
-    if (out) M64(out) = 0x0110000100000001ull;
+    if (out) M64(out) = bayo_steam_id();
     ret_stdcall(c, out, 4);
 }
 

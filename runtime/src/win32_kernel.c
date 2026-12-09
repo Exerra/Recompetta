@@ -1056,10 +1056,16 @@ static void adv_RegCreateKeyExA(XCtx *c) {
 static void adv_RegQueryValueExA(XCtx *c) {
     const char *val = gstr(g_arg(c, 1));
     u32 type_va = g_arg(c, 3), data_va = g_arg(c, 4), cb_va = g_arg(c, 5);
-    /* Expose PreserveAspect = 0 (unlocked ultrawide/16:10 Retina!) */
+    /* HKCU\Software\SEGA\Bayonetta\PreserveAspect (read by xf_00c56780).
+     * The engine only has a 16:9 projection: with PreserveAspect = 0 it simply
+     * stretches the 16:9 image over the whole backbuffer (circles become
+     * ellipses on 16:10 Mac panels). Default to 1 = correct 16:9 aspect with
+     * black bars, exactly like Windows; BAYO_STRETCH=1 restores the stretch. */
     if (val && strcasecmp(val, "PreserveAspect") == 0) {
+        const char *st = getenv("BAYO_STRETCH");
+        u32 preserve = (st && atoi(st) != 0) ? 0u : 1u;
         if (type_va) M32(type_va) = 4u; /* REG_DWORD */
-        if (data_va && cb_va && M32(cb_va) >= 4) M32(data_va) = 0u;
+        if (data_va && cb_va && M32(cb_va) >= 4) M32(data_va) = preserve;
         if (cb_va) M32(cb_va) = 4u;
         ret_stdcall(c, 0, 24);
         return;
