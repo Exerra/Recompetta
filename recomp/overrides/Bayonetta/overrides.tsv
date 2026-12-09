@@ -1,0 +1,10 @@
+# address	kind	name / why
+00d77e30	manual	__ftol2_sse
+00d77e66	manual	__ftol2
+00d77f00	manual	_CIpow
+00d77f1e	manual	_CIfmod
+00d78644	manual	_CIcos
+00d026f0	manual	CRI M2V MMX block fill (pinsrw/pshufw)
+0069004e	unreachable	false positive mid-insn discovery (movss [esi+0x6cc])
+0069006b	unreachable	false positive mid-insn discovery (movss [esi+0x6cc])
+00706d63	unreachable	false positive mid-insn discovery (movss [esi+0x6cc])

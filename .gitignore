@@ -1,0 +1,12 @@
+GameFile/
+Bayonetta.app/
+build/
+recomp/gen/
+recomp/coverage.tsv
+recomp/stack_audit.txt
+assets/icons/ps5/*.png
+assets/icons/xbox/*.png
+third_party/XRC/
+__pycache__/
+*.pyc
+.DS_Store
