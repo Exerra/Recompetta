@@ -66,6 +66,7 @@ typedef struct WinFind {
 
 typedef struct WinHandle {
     HandleKind kind;
+    u32 overlapped;   /* opened with FILE_FLAG_OVERLAPPED */
     union {
         int fd;
         WinEvent *ev;
@@ -553,8 +554,19 @@ static void k32_CreateFileA(XCtx *c) {
     fprintf(stderr, "[k32] CreateFileA(\"%s\") -> OK (fd=%d)\n", name, fd);
     u32 h = alloc_handle(HK_FILE);
     get_handle(h)->u.fd = fd;
+    get_handle(h)->overlapped = (g_arg(c, 5) & 0x40000000u) ? 1u : 0u;
     set_last_err(0);
     ret_stdcall(c, h, 28);
+}
+
+static void signal_overlapped_event(u32 hEv) {
+    if (!hEv) return;
+    WinHandle *eh = get_handle(hEv);
+    if (!eh || eh->kind != HK_EVENT) return;
+    pthread_mutex_lock(&eh->u.ev->mtx);
+    eh->u.ev->signaled = 1;
+    pthread_cond_broadcast(&eh->u.ev->cond);
+    pthread_mutex_unlock(&eh->u.ev->mtx);
 }
 
 static void k32_ReadFile(XCtx *c) {
@@ -571,21 +583,16 @@ static void k32_ReadFile(XCtx *c) {
         if (n >= 0) {
             M32(ovl_va + 0) = 0;       /* Internal = STATUS_SUCCESS */
             M32(ovl_va + 4) = (u32)n;  /* InternalHigh = bytes transferred */
-            u32 hEv = M32(ovl_va + 16);
-            if (hEv) {
-                WinHandle *eh = get_handle(hEv);
-                if (eh && eh->kind == HK_EVENT) {
-                    pthread_mutex_lock(&eh->u.ev->mtx);
-                    eh->u.ev->signaled = 1;
-                    pthread_cond_broadcast(&eh->u.ev->cond);
-                    pthread_mutex_unlock(&eh->u.ev->mtx);
-                }
-            }
+            signal_overlapped_event(M32(ovl_va + 16));
         }
     } else {
         n = read(wh->u.fd, buf, nbytes);
     }
     if (n < 0) { set_last_err(5); ret_stdcall(c, 0, 20); return; }
+    /* Windows async semantics: overlapped handle + OVERLAPPED => FALSE + ERROR_IO_PENDING.
+     * The data is already in place and the event (if any) is signaled, so a later
+     * GetOverlappedResult / wait sees the completed transfer. */
+    if (ovl_va && wh->overlapped) { set_last_err(997); ret_stdcall(c, 0, 20); return; }
     if (out_n) M32(out_n) = (u32)n;
     ret_stdcall(c, 1, 20);
 }
@@ -595,16 +602,27 @@ static void k32_WriteFile(XCtx *c) {
     const void *buf = gptr(g_arg(c, 1));
     u32 nbytes = g_arg(c, 2);
     u32 out_n  = g_arg(c, 3);
+    u32 ovl_va = g_arg(c, 4);
     int fd = -1;
+    WinHandle *wh = get_handle(h);
     if (h == 0xFFFFFFF5u) fd = 1; /* STD_OUTPUT_HANDLE */
     else if (h == 0xFFFFFFF4u) fd = 2; /* STD_ERROR_HANDLE */
-    else {
-        WinHandle *wh = get_handle(h);
-        if (wh && wh->kind == HK_FILE) fd = wh->u.fd;
-    }
+    else if (wh && wh->kind == HK_FILE) fd = wh->u.fd;
     if (fd < 0 || !buf) { set_last_err(6); ret_stdcall(c, 0, 20); return; }
-    ssize_t n = write(fd, buf, nbytes);
+    ssize_t n;
+    if (ovl_va && wh && wh->kind == HK_FILE) {
+        u64 off = ((u64)M32(ovl_va + 12) << 32) | M32(ovl_va + 8);
+        n = pwrite(fd, buf, nbytes, (off_t)off);
+        if (n >= 0) {
+            M32(ovl_va + 0) = 0;
+            M32(ovl_va + 4) = (u32)n;
+            signal_overlapped_event(M32(ovl_va + 16));
+        }
+    } else {
+        n = write(fd, buf, nbytes);
+    }
     if (n < 0) { set_last_err(5); ret_stdcall(c, 0, 20); return; }
+    if (ovl_va && wh && wh->kind == HK_FILE && wh->overlapped) { set_last_err(997); ret_stdcall(c, 0, 20); return; }
     if (out_n) M32(out_n) = (u32)n;
     ret_stdcall(c, 1, 20);
 }
