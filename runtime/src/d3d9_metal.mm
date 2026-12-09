@@ -1710,7 +1710,17 @@ static void dev_SetRenderTarget(XCtx *c, void *u) {
     D3D9Device *d = (D3D9Device *)u;
     u32 idx = g_arg(c, 1), surf_va = g_arg(c, 2);
     if (idx < 4) {
-        d->cur_rt[idx] = lookup_surf(surf_va);
+        D3D9Surface *s = lookup_surf(surf_va);
+        d->cur_rt[idx] = s;
+        if (idx == 0 && s) {
+            /* D3D9 spec: SetRenderTarget(0, pRT) resets the viewport to the full render target dimensions */
+            u32 w = (s->is_backbuffer && d->bb_req_w) ? d->bb_req_w : (s->w >> s->level);
+            u32 h = (s->is_backbuffer && d->bb_req_h) ? d->bb_req_h : (s->h >> s->level);
+            if (!w) w = 1;
+            if (!h) h = 1;
+            d->vp_x = 0; d->vp_y = 0; d->vp_w = w; d->vp_h = h;
+            d->vp_minz = 0.0f; d->vp_maxz = 1.0f;
+        }
         d->pass_dirty = true;
     }
     ret_stdcall(c, 0, 12);
@@ -2951,9 +2961,12 @@ static void d3d9_CreateDevice(XCtx *c, void *u) {
     u32 pp = g_arg(c, 5), ppDev = g_arg(c, 6);
     u32 req_w = pp ? M32(pp + 0) : (u32)g_display_w;
     u32 req_h = pp ? M32(pp + 4) : (u32)g_display_h;
-    fprintf(stderr, "[d3d9] CreateDevice(ppDev=0x%08x, req=%ux%u)\n", ppDev, req_w, req_h);
-    D3D9Device *d = g_dev ? g_dev : create_metal_d3d9_device();
-    dev_apply_present_params(d, pp, false);
+    bool is_probe = (g_dev != NULL);
+    fprintf(stderr, "[d3d9] CreateDevice(ppDev=0x%08x, req=%ux%u%s)\n", ppDev, req_w, req_h, is_probe ? ", secondary probe" : "");
+    D3D9Device *d = is_probe ? g_dev : create_metal_d3d9_device();
+    /* Do not clobber the active primary device's backbuffer dimensions when the game creates a
+     * temporary 800x600 probe device (e.g., VRAM/caps check upon opening Graphics Settings). */
+    if (!is_probe) dev_apply_present_params(d, pp, false);
     if (ppDev) M32(ppDev) = d->guest_va;
     ret_stdcall(c, 0, 28);
 }
@@ -2962,9 +2975,10 @@ static void d3d9_CreateDeviceEx(XCtx *c, void *u) {
     u32 pp = g_arg(c, 5), ppDev = g_arg(c, 7);
     u32 req_w = pp ? M32(pp + 0) : (u32)g_display_w;
     u32 req_h = pp ? M32(pp + 4) : (u32)g_display_h;
-    fprintf(stderr, "[d3d9] CreateDeviceEx(ppDev=0x%08x, req=%ux%u)\n", ppDev, req_w, req_h);
-    D3D9Device *d = g_dev ? g_dev : create_metal_d3d9_device();
-    dev_apply_present_params(d, pp, false);
+    bool is_probe = (g_dev != NULL);
+    fprintf(stderr, "[d3d9] CreateDeviceEx(ppDev=0x%08x, req=%ux%u%s)\n", ppDev, req_w, req_h, is_probe ? ", secondary probe" : "");
+    D3D9Device *d = is_probe ? g_dev : create_metal_d3d9_device();
+    if (!is_probe) dev_apply_present_params(d, pp, false);
     if (ppDev) M32(ppDev) = d->guest_va;
     ret_stdcall(c, 0, 32);
 }
