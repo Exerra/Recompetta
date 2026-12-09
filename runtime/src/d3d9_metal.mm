@@ -26,7 +26,15 @@ extern SDL_Window    *g_sdl_window;
 extern SDL_MetalView  g_metal_view;
 extern int            g_win_width;
 extern int            g_win_height;
+extern int            g_display_w;
+extern int            g_display_h;
+extern int            g_display_hz;
+extern bool           g_is_fullscreen;
+extern bool           g_guest_borderless;
+extern bool           g_start_windowed;
 extern void           bayo_pump_sdl_events(void);
+extern void           bayo_probe_native_display(void);
+extern void           bayo_apply_window_mode(bool fullscreen, int req_w, int req_h);
 
 /* Optional hook from icons_override.mm for dynamic Xbox/PS5 controller prompt texture swapping */
 extern id<MTLTexture> bayo_icons_maybe_override(id<MTLDevice> dev, uint64_t tex_hash, uint32_t w, uint32_t h, id<MTLTexture> orig_tex);
@@ -286,6 +294,7 @@ struct D3D9Device {
     u32           ring_off;
     u32           ring_idx;
     u32           bb_req_w, bb_req_h;
+    bool          bb_cleared_this_frame;
 
     u32 rs[256];       /* D3DRENDERSTATE values */
     u32 samp[20][16];  /* D3DSAMPLERSTATE values */
@@ -399,16 +408,52 @@ static void dev_end_encoder(D3D9Device *d) {
     }
 }
 
+static void dev_resize_default_depth(D3D9Device *d, u32 w, u32 h) {
+    if (!d || !d->default_depth || !w || !h) return;
+    if (d->default_depth->mtl && d->default_depth->mtl.width == w && d->default_depth->mtl.height == h) return;
+    MTLTextureDescriptor *dtd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float_Stencil8
+                                                                                   width:(NSUInteger)w
+                                                                                  height:(NSUInteger)h mipmapped:NO];
+    dtd.storageMode = MTLStorageModePrivate;
+    dtd.usage = MTLTextureUsageRenderTarget;
+    d->default_depth->mtl = [d->dev newTextureWithDescriptor:dtd];
+    d->default_depth->w = w;
+    d->default_depth->h = h;
+}
+
+static void dev_backbuffer_fit(D3D9Device *d, u32 rt_w, u32 rt_h, double *out_s, double *out_ox, double *out_oy) {
+    double s = 1.0, ox = 0.0, oy = 0.0;
+    if (d && d->bb_req_w && d->bb_req_h && rt_w && rt_h) {
+        double sx = (double)rt_w / (double)d->bb_req_w;
+        double sy = (double)rt_h / (double)d->bb_req_h;
+        s = (sx < sy) ? sx : sy;
+        ox = ((double)rt_w - (double)d->bb_req_w * s) * 0.5;
+        oy = ((double)rt_h - (double)d->bb_req_h * s) * 0.5;
+    }
+    *out_s = s; *out_ox = ox; *out_oy = oy;
+}
+
 static void dev_ensure_cmd(D3D9Device *d) {
     if (!d->cur_cmd) {
         d->cur_cmd = [d->queue commandBuffer];
     }
     if (!d->cur_drawable && d->layer) {
+        if (g_sdl_window) {
+            int pw = 0, ph = 0;
+            SDL_GetWindowSizeInPixels(g_sdl_window, &pw, &ph);
+            if (pw > 0 && ph > 0) {
+                g_win_width = pw; g_win_height = ph;
+                if (d->layer.drawableSize.width != (CGFloat)pw || d->layer.drawableSize.height != (CGFloat)ph) {
+                    d->layer.drawableSize = CGSizeMake((CGFloat)pw, (CGFloat)ph);
+                }
+            }
+        }
         d->cur_drawable = [d->layer nextDrawable];
         if (d->cur_drawable) {
             d->backbuffer->mtl = d->cur_drawable.texture;
             d->backbuffer->w = (u32)d->cur_drawable.texture.width;
             d->backbuffer->h = (u32)d->cur_drawable.texture.height;
+            dev_resize_default_depth(d, d->backbuffer->w, d->backbuffer->h);
         }
     }
 }
@@ -419,26 +464,37 @@ static void dev_ensure_encoder(D3D9Device *d) {
     dev_end_encoder(d);
 
     MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];
+    id<MTLTexture> rt0_tex = nil;
+    bool hitting_bb = false;
     for (int i = 0; i < 4; i++) {
         D3D9Surface *rt = d->cur_rt[i];
         if (!rt || !rt->mtl) continue;
+        if (i == 0) { rt0_tex = rt->mtl; hitting_bb = rt->is_backbuffer; }
         rpd.colorAttachments[i].texture = rt->mtl;
         rpd.colorAttachments[i].level   = rt->level;
         rpd.colorAttachments[i].slice   = rt->slice;
-        rpd.colorAttachments[i].loadAction = d->clear_color_pending ? MTLLoadActionClear : MTLLoadActionLoad;
-        rpd.colorAttachments[i].clearColor = d->clear_color;
+        bool force_bb_black = (i == 0 && rt->is_backbuffer && !d->bb_cleared_this_frame && !d->clear_color_pending);
+        rpd.colorAttachments[i].loadAction = (d->clear_color_pending || force_bb_black) ? MTLLoadActionClear : MTLLoadActionLoad;
+        rpd.colorAttachments[i].clearColor = force_bb_black ? MTLClearColorMake(0.0, 0.0, 0.0, 1.0) : d->clear_color;
         rpd.colorAttachments[i].storeAction = MTLStoreActionStore;
     }
+    if (hitting_bb) d->bb_cleared_this_frame = true;
     if (d->cur_ds && d->cur_ds->mtl) {
-        rpd.depthAttachment.texture = d->cur_ds->mtl;
-        rpd.depthAttachment.loadAction = d->clear_depth_pending ? MTLLoadActionClear : MTLLoadActionLoad;
-        rpd.depthAttachment.clearDepth = d->clear_depth;
-        rpd.depthAttachment.storeAction = MTLStoreActionStore;
-        if (d->cur_ds->mtl.pixelFormat == MTLPixelFormatDepth32Float_Stencil8) {
-            rpd.stencilAttachment.texture = d->cur_ds->mtl;
-            rpd.stencilAttachment.loadAction = d->clear_stencil_pending ? MTLLoadActionClear : MTLLoadActionLoad;
-            rpd.stencilAttachment.clearStencil = d->clear_stencil;
-            rpd.stencilAttachment.storeAction = MTLStoreActionStore;
+        if (d->cur_ds == d->default_depth && rt0_tex) {
+            dev_resize_default_depth(d, (u32)rt0_tex.width, (u32)rt0_tex.height);
+        }
+        bool size_ok = !rt0_tex || (d->cur_ds->mtl.width >= rt0_tex.width && d->cur_ds->mtl.height >= rt0_tex.height);
+        if (size_ok) {
+            rpd.depthAttachment.texture = d->cur_ds->mtl;
+            rpd.depthAttachment.loadAction = d->clear_depth_pending ? MTLLoadActionClear : MTLLoadActionLoad;
+            rpd.depthAttachment.clearDepth = d->clear_depth;
+            rpd.depthAttachment.storeAction = MTLStoreActionStore;
+            if (d->cur_ds->mtl.pixelFormat == MTLPixelFormatDepth32Float_Stencil8) {
+                rpd.stencilAttachment.texture = d->cur_ds->mtl;
+                rpd.stencilAttachment.loadAction = d->clear_stencil_pending ? MTLLoadActionClear : MTLLoadActionLoad;
+                rpd.stencilAttachment.clearStencil = d->clear_stencil;
+                rpd.stencilAttachment.storeAction = MTLStoreActionStore;
+            }
         }
     }
     d->clear_color_pending = d->clear_depth_pending = d->clear_stencil_pending = false;
@@ -725,16 +781,17 @@ static void dev_bind_draw_state(D3D9Device *d, u32 num_streams_used) {
     [d->cur_enc setFrontFacingWinding:MTLWindingClockwise];
     [d->cur_enc setCullMode:cull];
 
-    /* Viewport (auto-scale if rendering to Retina backbuffer at logical size) */
-    double sx = 1.0, sy = 1.0;
+    /* Viewport (aspect-ratio preserving letterbox/pillarbox fit when backbuffer != drawable) */
+    double sx = 1.0, sy = 1.0, ox = 0.0, oy = 0.0;
     u32 rt_w = d->cur_rt[0] && d->cur_rt[0]->mtl ? (u32)d->cur_rt[0]->mtl.width : (u32)g_win_width;
     u32 rt_h = d->cur_rt[0] && d->cur_rt[0]->mtl ? (u32)d->cur_rt[0]->mtl.height : (u32)g_win_height;
     if (d->cur_rt[0] && d->cur_rt[0]->is_backbuffer && d->bb_req_w && d->bb_req_h) {
-        sx = (double)rt_w / (double)d->bb_req_w;
-        sy = (double)rt_h / (double)d->bb_req_h;
+        double s = 1.0;
+        dev_backbuffer_fit(d, rt_w, rt_h, &s, &ox, &oy);
+        sx = sy = s;
     }
     MTLViewport vp = {
-        (double)d->vp_x * sx, (double)d->vp_y * sy,
+        ox + (double)d->vp_x * sx, oy + (double)d->vp_y * sy,
         (double)(d->vp_w ? d->vp_w : (d->bb_req_w ? d->bb_req_w : rt_w)) * sx,
         (double)(d->vp_h ? d->vp_h : (d->bb_req_h ? d->bb_req_h : rt_h)) * sy,
         (double)d->vp_minz, (double)d->vp_maxz
@@ -745,10 +802,10 @@ static void dev_bind_draw_state(D3D9Device *d, u32 num_streams_used) {
 
     /* Scissor rect (D3DRS_SCISSORTESTENABLE = 174) */
     if (d->rs[174] && d->sc_r > d->sc_l && d->sc_b > d->sc_t) {
-        NSUInteger sl = (NSUInteger)((double)d->sc_l * sx);
-        NSUInteger st = (NSUInteger)((double)d->sc_t * sy);
-        NSUInteger sr = (NSUInteger)((double)d->sc_r * sx);
-        NSUInteger sb = (NSUInteger)((double)d->sc_b * sy);
+        NSUInteger sl = (NSUInteger)std::max(0.0, ox + (double)d->sc_l * sx);
+        NSUInteger st = (NSUInteger)std::max(0.0, oy + (double)d->sc_t * sy);
+        NSUInteger sr = (NSUInteger)std::max(0.0, ox + (double)d->sc_r * sx);
+        NSUInteger sb = (NSUInteger)std::max(0.0, oy + (double)d->sc_b * sy);
         if (sl >= rt_w) sl = rt_w - 1;
         if (st >= rt_h) st = rt_h - 1;
         if (sr > rt_w) sr = rt_w;
@@ -1028,6 +1085,10 @@ static void surf_GetDesc(XCtx *c, void *u) {
     if (desc && s) {
         u32 lw = s->w >> s->level; if (!lw) lw = 1;
         u32 lh = s->h >> s->level; if (!lh) lh = 1;
+        if (s->is_backbuffer && g_dev && g_dev->bb_req_w && g_dev->bb_req_h) {
+            lw = g_dev->bb_req_w;
+            lh = g_dev->bb_req_h;
+        }
         memset(gptr(desc), 0, 32);
         M32(desc + 0)  = s->fmt;
         M32(desc + 4)  = 1; /* D3DRTYPE_SURFACE */
@@ -1511,6 +1572,7 @@ static void dev_Present(XCtx *c, void *u) {
     }
     d->cur_cmd = nil;
     d->cur_drawable = nil;
+    d->bb_cleared_this_frame = false;
     d->ring_idx = (d->ring_idx + 1) % 3;
     d->ring_off = 0;
     d->frame_count++;
@@ -1535,6 +1597,7 @@ static void dev_PresentEx(XCtx *c, void *u) {
     if (d->cur_cmd && d->cur_drawable) { [d->cur_cmd presentDrawable:d->cur_drawable]; [d->cur_cmd commit]; }
     else if (d->cur_cmd) { [d->cur_cmd commit]; }
     d->cur_cmd = nil; d->cur_drawable = nil;
+    d->bb_cleared_this_frame = false;
     d->frame_count++;
     g_bayo_frame_count = d->frame_count;
     if (d->frame_count <= 5 || (d->frame_count % 60) == 0) {
@@ -2212,7 +2275,9 @@ static void dev_StretchRect(XCtx *c, void *u) {
         u32 sh = (u32)(ss->mtl.height >> ss->level); if (!sh) sh = 1;
         u32 dw = (u32)(sd->mtl.width  >> sd->level); if (!dw) dw = 1;
         u32 dh = (u32)(sd->mtl.height >> sd->level); if (!dh) dh = 1;
-        if (!srect_va && !drect_va && ss->mtl.pixelFormat == sd->mtl.pixelFormat && sw == dw && sh == dh) {
+        bool bb_scaled = (ss->is_backbuffer && d->bb_req_w && d->bb_req_h && (d->bb_req_w != sw || d->bb_req_h != sh)) ||
+                         (sd->is_backbuffer && d->bb_req_w && d->bb_req_h && (d->bb_req_w != dw || d->bb_req_h != dh));
+        if (!srect_va && !drect_va && !bb_scaled && ss->mtl.pixelFormat == sd->mtl.pixelFormat && sw == dw && sh == dh) {
             dev_end_encoder(d);
             dev_ensure_cmd(d);
             id<MTLBlitCommandEncoder> blit = [d->cur_cmd blitCommandEncoder];
@@ -2244,27 +2309,46 @@ static void dev_StretchRect(XCtx *c, void *u) {
                     rt_lvl = 0; rt_slc = 0;
                 }
                 float u0 = 0.0f, v0 = 0.0f, u1 = 1.0f, v1 = 1.0f;
-                u32 slw = (ss->is_backbuffer && d->bb_req_w) ? d->bb_req_w : sw;
-                u32 slh = (ss->is_backbuffer && d->bb_req_h) ? d->bb_req_h : sh;
-                if (srect_va && slw && slh) {
-                    u0 = (float)(s32)M32(srect_va + 0) / (float)slw;
-                    v0 = (float)(s32)M32(srect_va + 4) / (float)slh;
-                    u1 = (float)(s32)M32(srect_va + 8) / (float)slw;
-                    v1 = (float)(s32)M32(srect_va + 12) / (float)slh;
+                if (ss->is_backbuffer && d->bb_req_w && d->bb_req_h) {
+                    double s = 1.0, ox = 0.0, oy = 0.0;
+                    dev_backbuffer_fit(d, sw, sh, &s, &ox, &oy);
+                    double sl = srect_va ? (double)(s32)M32(srect_va + 0) : 0.0;
+                    double st = srect_va ? (double)(s32)M32(srect_va + 4) : 0.0;
+                    double sr = srect_va ? (double)(s32)M32(srect_va + 8) : (double)d->bb_req_w;
+                    double sb = srect_va ? (double)(s32)M32(srect_va + 12) : (double)d->bb_req_h;
+                    u0 = (float)((ox + sl * s) / (double)sw);
+                    v0 = (float)((oy + st * s) / (double)sh);
+                    u1 = (float)((ox + sr * s) / (double)sw);
+                    v1 = (float)((oy + sb * s) / (double)sh);
+                } else if (srect_va && sw && sh) {
+                    u0 = (float)(s32)M32(srect_va + 0) / (float)sw;
+                    v0 = (float)(s32)M32(srect_va + 4) / (float)sh;
+                    u1 = (float)(s32)M32(srect_va + 8) / (float)sw;
+                    v1 = (float)(s32)M32(srect_va + 12) / (float)sh;
                 }
+                bool force_bb_clear = (sd->is_backbuffer && !use_tmp && !d->bb_cleared_this_frame);
                 MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];
                 rpd.colorAttachments[0].texture = rt_tex;
                 rpd.colorAttachments[0].level   = rt_lvl;
                 rpd.colorAttachments[0].slice   = rt_slc;
-                rpd.colorAttachments[0].loadAction  = (drect_va && !use_tmp) ? MTLLoadActionLoad : MTLLoadActionDontCare;
+                rpd.colorAttachments[0].loadAction  = force_bb_clear ? MTLLoadActionClear : ((drect_va || sd->is_backbuffer) && !use_tmp ? MTLLoadActionLoad : MTLLoadActionDontCare);
+                rpd.colorAttachments[0].clearColor  = MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
                 rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+                if (sd->is_backbuffer && !use_tmp) d->bb_cleared_this_frame = true;
                 id<MTLRenderCommandEncoder> enc = [d->cur_cmd renderCommandEncoderWithDescriptor:rpd];
-                if (drect_va) {
-                    double sx = (sd->is_backbuffer && d->bb_req_w) ? ((double)dw / (double)d->bb_req_w) : 1.0;
-                    double sy = (sd->is_backbuffer && d->bb_req_h) ? ((double)dh / (double)d->bb_req_h) : 1.0;
+                if (sd->is_backbuffer && d->bb_req_w && d->bb_req_h) {
+                    double s = 1.0, ox = 0.0, oy = 0.0;
+                    dev_backbuffer_fit(d, dw, dh, &s, &ox, &oy);
+                    double dl = drect_va ? (double)(s32)M32(drect_va + 0) : 0.0;
+                    double dt = drect_va ? (double)(s32)M32(drect_va + 4) : 0.0;
+                    double dr = drect_va ? (double)(s32)M32(drect_va + 8) : (double)d->bb_req_w;
+                    double db = drect_va ? (double)(s32)M32(drect_va + 12) : (double)d->bb_req_h;
+                    MTLViewport vp = { ox + dl * s, oy + dt * s, (dr - dl) * s, (db - dt) * s, 0.0, 1.0 };
+                    [enc setViewport:vp];
+                } else if (drect_va) {
                     s32 dl = (s32)M32(drect_va + 0), dt = (s32)M32(drect_va + 4);
                     s32 dr = (s32)M32(drect_va + 8), db = (s32)M32(drect_va + 12);
-                    MTLViewport vp = { (double)dl * sx, (double)dt * sy, (double)(dr - dl) * sx, (double)(db - dt) * sy, 0.0, 1.0 };
+                    MTLViewport vp = { (double)dl, (double)dt, (double)(dr - dl), (double)(db - dt), 0.0, 1.0 };
                     [enc setViewport:vp];
                 }
                 float uv_rect[4] = { u0, v0, u1, v1 };
@@ -2432,20 +2516,158 @@ static void d3d9_GetAdapterIdentifier(XCtx *c, void *u) {
     }
     ret_stdcall(c, 0, 16);
 }
-static void d3d9_GetAdapterModeCount(XCtx *c, void *u) { (void)u; ret_stdcall(c, 3, 12); }
+struct BayoDispMode { u32 w, h, hz; };
+static const std::vector<BayoDispMode> &bayo_get_display_modes(void) {
+    static std::vector<BayoDispMode> modes;
+    static int cached_w = 0, cached_h = 0;
+    bayo_probe_native_display();
+    if (!modes.empty() && cached_w == g_display_w && cached_h == g_display_h) return modes;
+    modes.clear();
+    cached_w = g_display_w; cached_h = g_display_h;
+
+    auto add_mode = [&](u32 w, u32 h) {
+        if (w < 640 || h < 480) return;
+        if (g_display_w > 0 && g_display_h > 0 && ((int)w > g_display_w || (int)h > g_display_h)) return;
+        for (const auto &m : modes) if (m.w == w && m.h == h) return;
+        modes.push_back({ w, h, 60u });
+    };
+
+    /* 1. Exact native Mac Retina display resolution first! */
+    if (g_display_w > 0 && g_display_h > 0) {
+        add_mode((u32)g_display_w, (u32)g_display_h);
+        /* Also offer exact 16:9 at native display width/height if display isn't already 16:9 */
+        u32 h169 = ((u32)((double)g_display_w * 9.0 / 16.0)) & ~1u;
+        if (h169 <= (u32)g_display_h && h169 >= 720) add_mode((u32)g_display_w, h169);
+        u32 w169 = ((u32)((double)g_display_h * 16.0 / 9.0)) & ~1u;
+        if (w169 <= (u32)g_display_w && w169 >= 1280) add_mode(w169, (u32)g_display_h);
+    }
+
+    /* 2. Query real macOS SDL3 fullscreen display modes */
+    SDL_DisplayID did = g_sdl_window ? SDL_GetDisplayForWindow(g_sdl_window) : SDL_GetPrimaryDisplay();
+    if (!did) did = SDL_GetPrimaryDisplay();
+    int cnt = 0;
+    SDL_DisplayMode **sdl_modes = did ? SDL_GetFullscreenDisplayModes(did, &cnt) : NULL;
+    if (sdl_modes) {
+        for (int i = 0; i < cnt; i++) {
+            if (!sdl_modes[i]) continue;
+            float dens = sdl_modes[i]->pixel_density > 0.0f ? sdl_modes[i]->pixel_density : 1.0f;
+            u32 pw = (u32)lroundf((float)sdl_modes[i]->w * dens);
+            u32 ph = (u32)lroundf((float)sdl_modes[i]->h * dens);
+            add_mode(pw, ph);
+        }
+        SDL_free(sdl_modes);
+    }
+
+    /* 3. Clean standard 16:9 and 16:10 presets up to native display size */
+    static const u32 std_modes[][2] = {
+        { 3840, 2160 }, { 3456, 2234 }, { 3456, 2160 },
+        { 3024, 1964 }, { 3024, 1890 }, { 2560, 1600 }, { 2560, 1440 },
+        { 1920, 1200 }, { 1920, 1080 }, { 1600, 900 }, { 1440, 900 },
+        { 1280, 800 }, { 1280, 720 }
+    };
+    for (const auto &sm : std_modes) add_mode(sm[0], sm[1]);
+    if (modes.empty()) modes.push_back({ 1280, 720, 60 });
+    return modes;
+}
+
+static void dev_apply_present_params(D3D9Device *d, u32 pp_va, bool is_reset) {
+    if (!d) return;
+    bayo_probe_native_display();
+    u32 req_w = pp_va ? M32(pp_va + 0) : 0;
+    u32 req_h = pp_va ? M32(pp_va + 4) : 0;
+    u32 windowed = pp_va ? M32(pp_va + 32) : 1;
+    u32 interval = pp_va ? M32(pp_va + 52) : 1;
+    if (!req_w) req_w = (u32)g_display_w;
+    if (!req_h) req_h = (u32)g_display_h;
+
+    /* On initial CreateDevice*, stay in our configured startup mode (native fullscreen by default).
+     * On Reset/ResetEx (Display Settings menu changes), flush pending commands and honor Fullscreen / Borderless / Windowed! */
+    if (is_reset) {
+        dev_end_encoder(d);
+        if (d->cur_cmd) {
+            [d->cur_cmd commit];
+            [d->cur_cmd waitUntilCompleted];
+            d->cur_cmd = nil;
+        }
+        d->cur_drawable = nil;
+        d->bb_cleared_this_frame = false;
+        static int s_reset_cnt = 0;
+        bool want_fs = (!windowed) || g_guest_borderless;
+        if (++s_reset_cnt == 1 && g_start_windowed) want_fs = false;
+        bayo_apply_window_mode(want_fs, (int)req_w, (int)req_h);
+    }
+    if (d->layer) {
+        d->layer.displaySyncEnabled = (interval != 0x80000000u);
+        if (g_win_width > 0 && g_win_height > 0) {
+            d->layer.drawableSize = CGSizeMake((CGFloat)g_win_width, (CGFloat)g_win_height);
+        }
+    }
+    d->bb_req_w = req_w;
+    d->bb_req_h = req_h;
+    if (d->backbuffer) {
+        d->backbuffer->w = (u32)g_win_width;
+        d->backbuffer->h = (u32)g_win_height;
+    }
+    dev_resize_default_depth(d, (u32)g_win_width, (u32)g_win_height);
+    if (is_reset) {
+        dev_end_encoder(d);
+        d->cur_rt[0] = d->backbuffer;
+        d->cur_rt[1] = d->cur_rt[2] = d->cur_rt[3] = NULL;
+        d->cur_ds = d->default_depth;
+        d->vp_x = 0; d->vp_y = 0; d->vp_w = req_w; d->vp_h = req_h;
+        d->pass_dirty = true;
+        fprintf(stderr, "[d3d9] Reset(req=%ux%u, windowed=%u, borderless=%d, vsync=%d -> drawable=%dx%d)\n",
+                req_w, req_h, windowed, (int)g_guest_borderless, (int)(interval != 0x80000000u), g_win_width, g_win_height);
+    }
+}
+
+static void dev_GetDisplayMode(XCtx *c, void *u) {
+    /* (this, iSwapChain, pMode[16 bytes]) = 12 bytes */
+    (void)u; u32 out = g_arg(c, 2);
+    bayo_probe_native_display();
+    if (out) { M32(out + 0) = (u32)g_display_w; M32(out + 4) = (u32)g_display_h; M32(out + 8) = 60; M32(out + 12) = D3DFMT_X8R8G8B8; }
+    ret_stdcall(c, 0, 12);
+}
+static void dev_GetDisplayModeEx(XCtx *c, void *u) {
+    /* (this, iSwapChain, pMode[24 bytes], pRotation) = 16 bytes */
+    (void)u; u32 out = g_arg(c, 2), rot = g_arg(c, 3);
+    bayo_probe_native_display();
+    if (out) {
+        M32(out + 0) = 24; M32(out + 4) = (u32)g_display_w; M32(out + 8) = (u32)g_display_h;
+        M32(out + 12) = 60; M32(out + 16) = D3DFMT_X8R8G8B8; M32(out + 20) = 1;
+    }
+    if (rot) M32(rot) = 1;
+    ret_stdcall(c, 0, 16);
+}
+static void dev_Reset(XCtx *c, void *u) {
+    /* (this, pPresentationParameters) = 8 bytes */
+    dev_apply_present_params((D3D9Device *)u, g_arg(c, 1), true);
+    ret_stdcall(c, 0, 8);
+}
+static void dev_ResetEx(XCtx *c, void *u) {
+    /* (this, pPresentationParameters, pFullscreenDisplayMode) = 12 bytes */
+    dev_apply_present_params((D3D9Device *)u, g_arg(c, 1), true);
+    ret_stdcall(c, 0, 12);
+}
+
+static void d3d9_GetAdapterModeCount(XCtx *c, void *u) {
+    (void)u;
+    ret_stdcall(c, (u32)bayo_get_display_modes().size(), 12);
+}
 static void d3d9_EnumAdapterModes(XCtx *c, void *u) {
     (void)u; u32 mode = g_arg(c, 3), out = g_arg(c, 4);
-    const u32 ws[3] = { (u32)g_win_width, 1920, 1280 };
-    const u32 hs[3] = { (u32)g_win_height, 1080, 720 };
-    if (mode < 3 && out) {
-        M32(out + 0) = ws[mode]; M32(out + 4) = hs[mode]; M32(out + 8) = 60; M32(out + 12) = D3DFMT_X8R8G8B8;
+    const auto &modes = bayo_get_display_modes();
+    if (mode < modes.size() && out) {
+        M32(out + 0) = modes[mode].w; M32(out + 4) = modes[mode].h;
+        M32(out + 8) = modes[mode].hz; M32(out + 12) = D3DFMT_X8R8G8B8;
         ret_stdcall(c, 0, 20); return;
     }
     ret_stdcall(c, 0x8876086Cu, 20);
 }
 static void d3d9_GetAdapterDisplayMode(XCtx *c, void *u) {
     (void)u; u32 out = g_arg(c, 2);
-    if (out) { M32(out) = (u32)g_win_width; M32(out + 4) = (u32)g_win_height; M32(out + 8) = 60; M32(out + 12) = D3DFMT_X8R8G8B8; }
+    bayo_probe_native_display();
+    if (out) { M32(out) = (u32)g_display_w; M32(out + 4) = (u32)g_display_h; M32(out + 8) = 60; M32(out + 12) = D3DFMT_X8R8G8B8; }
     ret_stdcall(c, 0, 12);
 }
 static void d3d9_CheckDeviceMultiSampleType(XCtx *c, void *u) {
@@ -2560,7 +2782,7 @@ static D3D9Device *create_metal_d3d9_device(void) {
     vt[5]   = c_ok4;  /* EvictManagedResources */
     vt[6]   = c_ok8;  /* GetDirect3D */
     vt[7]   = dev_GetDeviceCaps;
-    vt[8]   = c_ok12; /* GetDisplayMode */
+    vt[8]   = dev_GetDisplayMode;
     vt[9]   = c_ok8;  /* GetCreationParameters */
     vt[10]  = c_ok16; /* SetCursorProperties */
     vt[11]  = c_ok16; /* SetCursorPosition */
@@ -2568,7 +2790,7 @@ static D3D9Device *create_metal_d3d9_device(void) {
     vt[13]  = c_ok12; /* CreateAdditionalSwapChain */
     vt[14]  = c_ok12; /* GetSwapChain */
     vt[15]  = c_ok4;  /* GetNumberOfSwapChains */
-    vt[16]  = c_ok8;  /* Reset */
+    vt[16]  = dev_Reset;
     vt[17]  = dev_Present;
     vt[18]  = dev_GetBackBuffer;
     vt[19]  = c_ok12; /* GetRasterStatus */
@@ -2685,8 +2907,8 @@ static D3D9Device *create_metal_d3d9_device(void) {
     vt[129] = c_ok40; /* CreateRenderTargetEx */
     vt[130] = c_ok32; /* CreateOffscreenPlainSurfaceEx */
     vt[131] = c_ok40; /* CreateDepthStencilSurfaceEx */
-    vt[132] = c_ok12; /* ResetEx */
-    vt[133] = c_ok16; /* GetDisplayModeEx */
+    vt[132] = dev_ResetEx;
+    vt[133] = dev_GetDisplayModeEx;
 
     u32 v = bayo_create_com_vtable(vt, 134, d, "IDirect3DDevice9Ex");
     d->guest_va = bayo_alloc_com(16); M32(d->guest_va) = v;
@@ -2699,11 +2921,12 @@ static D3D9Device *create_metal_d3d9_device(void) {
 static void d3d9_GetAdapterDisplayModeEx(XCtx *c, void *u) {
     (void)u;
     /* (this, Adapter, pMode[D3DDISPLAYMODEEX: 24 bytes], pRotation) = 16 bytes */
+    bayo_probe_native_display();
     u32 out = g_arg(c, 2), rot = g_arg(c, 3);
     if (out) {
         M32(out + 0)  = 24; /* Size */
-        M32(out + 4)  = (u32)g_win_width;
-        M32(out + 8)  = (u32)g_win_height;
+        M32(out + 4)  = (u32)g_display_w;
+        M32(out + 8)  = (u32)g_display_h;
         M32(out + 12) = 60;
         M32(out + 16) = D3DFMT_X8R8G8B8;
         M32(out + 20) = 1; /* D3DSCANLINEORDERING_PROGRESSIVE */
@@ -2714,11 +2937,10 @@ static void d3d9_GetAdapterDisplayModeEx(XCtx *c, void *u) {
 static void d3d9_EnumAdapterModesEx(XCtx *c, void *u) {
     /* (this, Adapter, pFilter, Mode, pMode[D3DDISPLAYMODEEX: 24 bytes]) = 20 bytes */
     (void)u; u32 mode = g_arg(c, 3), out = g_arg(c, 4);
-    const u32 ws[3] = { (u32)g_win_width, 1920, 1280 };
-    const u32 hs[3] = { (u32)g_win_height, 1080, 720 };
-    if (mode < 3 && out) {
-        M32(out + 0) = 24; M32(out + 4) = ws[mode]; M32(out + 8) = hs[mode];
-        M32(out + 12) = 60; M32(out + 16) = D3DFMT_X8R8G8B8; M32(out + 20) = 1;
+    const auto &modes = bayo_get_display_modes();
+    if (mode < modes.size() && out) {
+        M32(out + 0) = 24; M32(out + 4) = modes[mode].w; M32(out + 8) = modes[mode].h;
+        M32(out + 12) = modes[mode].hz; M32(out + 16) = D3DFMT_X8R8G8B8; M32(out + 20) = 1;
         ret_stdcall(c, 0, 20); return;
     }
     ret_stdcall(c, 0x8876086Cu, 20);
@@ -2727,22 +2949,22 @@ static void d3d9_EnumAdapterModesEx(XCtx *c, void *u) {
 static void d3d9_CreateDevice(XCtx *c, void *u) {
     (void)u;
     u32 pp = g_arg(c, 5), ppDev = g_arg(c, 6);
-    u32 req_w = pp ? M32(pp + 0) : (u32)g_win_width;
-    u32 req_h = pp ? M32(pp + 4) : (u32)g_win_height;
+    u32 req_w = pp ? M32(pp + 0) : (u32)g_display_w;
+    u32 req_h = pp ? M32(pp + 4) : (u32)g_display_h;
     fprintf(stderr, "[d3d9] CreateDevice(ppDev=0x%08x, req=%ux%u)\n", ppDev, req_w, req_h);
     D3D9Device *d = g_dev ? g_dev : create_metal_d3d9_device();
-    d->bb_req_w = req_w; d->bb_req_h = req_h;
+    dev_apply_present_params(d, pp, false);
     if (ppDev) M32(ppDev) = d->guest_va;
     ret_stdcall(c, 0, 28);
 }
 static void d3d9_CreateDeviceEx(XCtx *c, void *u) {
     (void)u;
     u32 pp = g_arg(c, 5), ppDev = g_arg(c, 7);
-    u32 req_w = pp ? M32(pp + 0) : (u32)g_win_width;
-    u32 req_h = pp ? M32(pp + 4) : (u32)g_win_height;
+    u32 req_w = pp ? M32(pp + 0) : (u32)g_display_w;
+    u32 req_h = pp ? M32(pp + 4) : (u32)g_display_h;
     fprintf(stderr, "[d3d9] CreateDeviceEx(ppDev=0x%08x, req=%ux%u)\n", ppDev, req_w, req_h);
     D3D9Device *d = g_dev ? g_dev : create_metal_d3d9_device();
-    d->bb_req_w = req_w; d->bb_req_h = req_h;
+    dev_apply_present_params(d, pp, false);
     if (ppDev) M32(ppDev) = d->guest_va;
     ret_stdcall(c, 0, 32);
 }

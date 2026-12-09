@@ -5,20 +5,97 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include "bayo_rt.h"
 
 extern void bayo_input_process_sdl_event(const SDL_Event *ev);
 extern void bayo_input_poll_sdl(void);
 extern void bayo_update_window_title(void);
 
-/* Shared SDL3 window & Metal layer accessed by d3d9_metal.mm */
-SDL_Window    *g_sdl_window   = NULL;
-SDL_MetalView  g_metal_view   = NULL;
-int            g_win_width    = 1920;
-int            g_win_height   = 1080;
-static u32     g_wndproc_va   = 0;
-static u32     g_main_hwnd    = 0x00010001u;
-static bool    g_quit_req     = false;
+/* Shared SDL3 window, Metal layer & native macOS display state accessed by d3d9_metal.mm */
+SDL_Window    *g_sdl_window       = NULL;
+SDL_MetalView  g_metal_view       = NULL;
+int            g_win_width        = 1920;
+int            g_win_height       = 1080;
+int            g_display_w        = 1920;
+int            g_display_h        = 1080;
+int            g_display_hz       = 60;
+float          g_display_scale    = 1.0f;
+bool           g_is_fullscreen    = true;
+bool           g_guest_borderless = true;
+bool           g_start_windowed   = false;
+static bool    g_display_probed   = false;
+static u32     g_wndproc_va       = 0;
+static u32     g_main_hwnd        = 0x00010001u;
+static bool    g_quit_req         = false;
+
+void bayo_set_start_windowed(bool windowed) {
+    g_start_windowed = windowed;
+}
+
+void bayo_probe_native_display(void) {
+    if (!SDL_WasInit(SDL_INIT_VIDEO)) {
+        SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+        SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "0");
+        SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS);
+    }
+    SDL_DisplayID did = g_sdl_window ? SDL_GetDisplayForWindow(g_sdl_window) : SDL_GetPrimaryDisplay();
+    if (!did) did = SDL_GetPrimaryDisplay();
+    const SDL_DisplayMode *dm = did ? SDL_GetDesktopDisplayMode(did) : NULL;
+    if (dm && dm->w > 0 && dm->h > 0) {
+        float dens = dm->pixel_density > 0.0f ? dm->pixel_density : 1.0f;
+        g_display_w = (int)lroundf((float)dm->w * dens);
+        g_display_h = (int)lroundf((float)dm->h * dens);
+        g_display_hz = dm->refresh_rate > 0.0f ? (int)lroundf(dm->refresh_rate) : 60;
+        g_display_scale = dens;
+        g_display_probed = true;
+    }
+}
+
+void bayo_apply_window_mode(bool fullscreen, int req_w, int req_h) {
+    if (!g_sdl_window) return;
+    bayo_probe_native_display();
+    g_is_fullscreen = fullscreen;
+    if (fullscreen) {
+        SDL_SetWindowFullscreenMode(g_sdl_window, NULL); /* Native desktop fullscreen */
+        SDL_SetWindowFullscreen(g_sdl_window, true);
+        SDL_SyncWindow(g_sdl_window);
+        SDL_GetWindowSizeInPixels(g_sdl_window, &g_win_width, &g_win_height);
+        if (g_win_width > 0 && g_win_height > 0) {
+            /* Keep native display dimensions aligned with actual fullscreen Metal drawable */
+            g_display_w = g_win_width;
+            g_display_h = g_win_height;
+        }
+    } else {
+        SDL_SetWindowFullscreen(g_sdl_window, false);
+        SDL_SyncWindow(g_sdl_window);
+        float scale = g_display_scale > 0.0f ? g_display_scale : 1.0f;
+        int pt_w = (req_w > 0) ? (int)lroundf((float)req_w / scale) : 1280;
+        int pt_h = (req_h > 0) ? (int)lroundf((float)req_h / scale) : 720;
+        if (pt_w < 640) pt_w = 640;
+        if (pt_h < 360) pt_h = 360;
+        SDL_DisplayID did = SDL_GetDisplayForWindow(g_sdl_window);
+        SDL_Rect usable = { 0, 0, 0, 0 };
+        if (did && SDL_GetDisplayUsableBounds(did, &usable) && usable.w > 0 && usable.h > 0) {
+            int max_w = usable.w - 32;
+            int max_h = usable.h - 48;
+            if (max_w > 320 && max_h > 200 && (pt_w > max_w || pt_h > max_h)) {
+                double sx = (double)max_w / (double)pt_w;
+                double sy = (double)max_h / (double)pt_h;
+                double s = (sx < sy) ? sx : sy;
+                pt_w = (int)lround((double)pt_w * s);
+                pt_h = (int)lround((double)pt_h * s);
+            }
+        }
+        SDL_SetWindowSize(g_sdl_window, pt_w, pt_h);
+        SDL_SetWindowPosition(g_sdl_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+        SDL_SyncWindow(g_sdl_window);
+        SDL_GetWindowSizeInPixels(g_sdl_window, &g_win_width, &g_win_height);
+    }
+    fprintf(stderr, "[win] Applied %s mode (req=%dx%d -> drawable=%dx%d, native=%dx%d@%dHz)\n",
+            fullscreen ? "FULLSCREEN" : "WINDOWED", req_w, req_h, g_win_width, g_win_height,
+            g_display_w, g_display_h, g_display_hz);
+}
 
 /* Pending synthetic Win32 message queue */
 typedef struct WinMsg {
@@ -71,6 +148,15 @@ void bayo_pump_sdl_events(void) {
                 push_win_msg(0x0005u /* WM_SIZE */, 0, ((u32)g_win_height << 16) | (u32)g_win_width);
                 break;
             case SDL_EVENT_KEY_DOWN: {
+                bool alt_enter = (ev.key.scancode == SDL_SCANCODE_RETURN) && (ev.key.mod & SDL_KMOD_ALT) && !ev.key.repeat;
+                bool cmd_ctrl_f = (ev.key.scancode == SDL_SCANCODE_F) && (ev.key.mod & SDL_KMOD_GUI) && (ev.key.mod & SDL_KMOD_CTRL) && !ev.key.repeat;
+                bool f11 = (ev.key.scancode == SDL_SCANCODE_F11) && !ev.key.repeat;
+                if (alt_enter || cmd_ctrl_f || f11) {
+                    bayo_apply_window_mode(!g_is_fullscreen, g_is_fullscreen ? (int)(g_display_w * 0.75) : g_display_w,
+                                           g_is_fullscreen ? (int)(g_display_h * 0.75) : g_display_h);
+                    push_win_msg(0x0005u /* WM_SIZE */, 0, ((u32)g_win_height << 16) | (u32)g_win_width);
+                    break;
+                }
                 u32 vk = sdl_key_to_vk(ev.key.scancode);
                 if (vk) push_win_msg(0x0100u /* WM_KEYDOWN */, vk, 1);
                 break;
@@ -106,25 +192,37 @@ static void u32_CreateWindowExA(XCtx *c) {
     const char *title = gstr(g_arg(c, 2));
     int w = (int)g_arg(c, 6);
     int h = (int)g_arg(c, 7);
-    if (w <= 0 || w == (int)0x80000000u) w = 1280;
-    if (h <= 0 || h == (int)0x80000000u) h = 720;
+    bayo_probe_native_display();
 
     if (!g_sdl_window) {
-        if (!SDL_WasInit(SDL_INIT_VIDEO)) {
-            SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
-            SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS);
-        }
+        bool start_fs = !g_start_windowed;
+        float scale = g_display_scale > 0.0f ? g_display_scale : 1.0f;
+        int init_w = start_fs ? (int)lroundf((float)g_display_w / scale) : ((w > 0 && w != (int)0x80000000u) ? w : 1280);
+        int init_h = start_fs ? (int)lroundf((float)g_display_h / scale) : ((h > 0 && h != (int)0x80000000u) ? h : 720);
+        if (init_w <= 0) init_w = 1280;
+        if (init_h <= 0) init_h = 720;
+
+        SDL_WindowFlags flags = SDL_WINDOW_METAL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+        if (start_fs) flags |= SDL_WINDOW_FULLSCREEN;
+
         g_sdl_window = SDL_CreateWindow(
             title && title[0] ? title : "Bayonetta (Apple Silicon Metal)",
-            w, h,
-            SDL_WINDOW_METAL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY
+            init_w, init_h, flags
         );
         if (g_sdl_window) {
+            g_is_fullscreen = start_fs;
+            g_guest_borderless = start_fs;
             g_metal_view = SDL_Metal_CreateView(g_sdl_window);
+            SDL_SyncWindow(g_sdl_window);
             SDL_GetWindowSizeInPixels(g_sdl_window, &g_win_width, &g_win_height);
+            if (start_fs && g_win_width > 0 && g_win_height > 0) {
+                g_display_w = g_win_width;
+                g_display_h = g_win_height;
+            }
             bayo_update_window_title();
-            fprintf(stderr, "[win] Created SDL3 Metal window %dx%d (backing %dx%d)\n",
-                    w, h, g_win_width, g_win_height);
+            fprintf(stderr, "[win] Created SDL3 Metal window %dx%d %s (drawable %dx%d, native %dx%d@%dHz scale=%.1fx)\n",
+                    init_w, init_h, start_fs ? "FULLSCREEN" : "WINDOWED",
+                    g_win_width, g_win_height, g_display_w, g_display_h, g_display_hz, g_display_scale);
         }
     }
     /* Dispatch WM_CREATE to guest WndProc if registered */
@@ -193,14 +291,47 @@ static void u32_GetClientRect(XCtx *c) {
 }
 static void u32_GetWindowRect(XCtx *c) { u32_GetClientRect(c); }
 static void u32_AdjustWindowRect(XCtx *c) { ret_stdcall(c, 1, 12); }
-static void u32_SetWindowPos(XCtx *c) { ret_stdcall(c, 1, 28); }
-static void u32_SetWindowLongA(XCtx *c) { ret_stdcall(c, 0, 12); }
+static void u32_SetWindowPos(XCtx *c) {
+    /* (hWnd, hWndInsertAfter, X, Y, cx, cy, uFlags) = 28 bytes */
+    int cx = (int)g_arg(c, 4), cy = (int)g_arg(c, 5);
+    u32 flags = g_arg(c, 6);
+    if (g_sdl_window && !(flags & 0x0001u /* SWP_NOSIZE */) && cx > 0 && cy > 0) {
+        /* When Bayonetta switches between Windowed (WS_CAPTION) and Borderless (WS_POPUP), apply it! */
+        static int s_swp_fs_cnt = 0;
+        if (g_guest_borderless && !g_is_fullscreen) {
+            if (!g_start_windowed || ++s_swp_fs_cnt > 1) bayo_apply_window_mode(true, cx, cy);
+        } else if (!g_guest_borderless && g_is_fullscreen && !g_start_windowed) {
+            /* Only drop out of fullscreen if the guest explicitly switched to captioned Windowed mode
+             * after initialization (avoid dropping fullscreen on initial startup before ResetEx). */
+            static int s_swp_cnt = 0;
+            if (++s_swp_cnt > 1) bayo_apply_window_mode(false, cx, cy);
+        } else if (!g_is_fullscreen) {
+            bayo_apply_window_mode(false, cx, cy);
+        }
+    }
+    ret_stdcall(c, 1, 28);
+}
+static void u32_SetWindowLongA(XCtx *c) {
+    /* (hWnd, nIndex, dwNewLong) = 12 bytes */
+    s32 idx = (s32)g_arg(c, 1);
+    u32 val = g_arg(c, 2);
+    if (idx == -16 /* GWL_STYLE */) {
+        bool is_popup = (val & 0x80000000u) != 0;
+        bool has_caption = (val & 0x00C00000u) == 0x00C00000u;
+        g_guest_borderless = is_popup && !has_caption;
+    }
+    ret_stdcall(c, 0, 12);
+}
 static void u32_SetClassLongA(XCtx *c) { ret_stdcall(c, 0, 12); }
 static void u32_GetSystemMetrics(XCtx *c) {
+    if (!g_display_probed) bayo_probe_native_display();
     u32 idx = g_arg(c, 0);
     u32 v = 0;
-    if (idx == 0) v = (u32)g_win_width;  /* SM_CXSCREEN */
-    if (idx == 1) v = (u32)g_win_height; /* SM_CYSCREEN */
+    if (idx == 0) v = (u32)g_display_w;  /* SM_CXSCREEN */
+    if (idx == 1) v = (u32)g_display_h;  /* SM_CYSCREEN */
+    if (idx == 78) v = (u32)g_display_w; /* SM_CXVIRTUALSCREEN */
+    if (idx == 79) v = (u32)g_display_h; /* SM_CYVIRTUALSCREEN */
+    if (idx == 80) v = 1u;               /* SM_CMONITORS */
     ret_stdcall(c, v, 4);
 }
 static void u32_GetDesktopWindow(XCtx *c) { ret_stdcall(c, g_main_hwnd, 0); }
@@ -222,6 +353,12 @@ static void u32_GetCursorPos(XCtx *c) {
     u32 pt = g_arg(c, 0);
     float mx = 0, my = 0;
     SDL_GetMouseState(&mx, &my);
+    int lw = 0, lh = 0;
+    if (g_sdl_window) SDL_GetWindowSize(g_sdl_window, &lw, &lh);
+    if (lw > 0 && lh > 0 && g_win_width > 0 && g_win_height > 0) {
+        mx = mx * ((float)g_win_width / (float)lw);
+        my = my * ((float)g_win_height / (float)lh);
+    }
     if (pt) { M32(pt) = (u32)(s32)mx; M32(pt + 4) = (u32)(s32)my; }
     ret_stdcall(c, 1, 4);
 }
@@ -240,10 +377,11 @@ static void u32_EnumDisplayDevicesA(XCtx *c) {
     ret_stdcall(c, 0, 16);
 }
 static void u32_GetMonitorInfoA(XCtx *c) {
+    if (!g_display_probed) bayo_probe_native_display();
     u32 mi = g_arg(c, 1);
     if (mi) {
-        M32(mi + 4) = 0; M32(mi + 8) = 0; M32(mi + 12) = (u32)g_win_width; M32(mi + 16) = (u32)g_win_height;
-        M32(mi + 20) = 0; M32(mi + 24) = 0; M32(mi + 28) = (u32)g_win_width; M32(mi + 32) = (u32)g_win_height;
+        M32(mi + 4) = 0; M32(mi + 8) = 0; M32(mi + 12) = (u32)g_display_w; M32(mi + 16) = (u32)g_display_h;
+        M32(mi + 20) = 0; M32(mi + 24) = 0; M32(mi + 28) = (u32)g_display_w; M32(mi + 32) = (u32)g_display_h;
         M32(mi + 36) = 1u;
     }
     ret_stdcall(c, 1, 8);

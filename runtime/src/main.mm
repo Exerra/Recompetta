@@ -9,6 +9,7 @@
 #include "bayo_rt.h"
 
 extern void bayo_set_icon_style_override(int mode);
+extern void bayo_set_start_windowed(bool windowed);
 extern "C" void bayo_icons_set_log_hashes(bool enabled);
 
 int main(int argc, char **argv) {
@@ -32,11 +33,18 @@ int main(int argc, char **argv) {
         }
         mkdir(g_save_dir, 0755);
 
+        const char *env_win = getenv("BAYO_WINDOWED");
+        if (env_win && atoi(env_win) != 0) bayo_set_start_windowed(true);
+
         for (int i = 1; i < argc; i++) {
             if (strcmp(argv[i], "--trace-imports") == 0) {
                 g_trace_imports = 1;
             } else if (strcmp(argv[i], "--log-icons") == 0) {
                 bayo_icons_set_log_hashes(true);
+            } else if (strcmp(argv[i], "--windowed") == 0) {
+                bayo_set_start_windowed(true);
+            } else if (strcmp(argv[i], "--fullscreen") == 0) {
+                bayo_set_start_windowed(false);
             } else if (strncmp(argv[i], "--game-dir=", 11) == 0) {
                 snprintf(g_game_dir, sizeof(g_game_dir), "%s", argv[i] + 11);
             } else if (strcmp(argv[i], "--icons=ps5") == 0) {
@@ -49,6 +57,7 @@ int main(int argc, char **argv) {
         }
 
         SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+        SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "0");
         if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS)) {
             fprintf(stderr, "[bayo] SDL_Init warning: %s\n", SDL_GetError());
         }
@@ -61,7 +70,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, " Bayonetta Native Apple Silicon (ARM64 + Metal)\n");
         fprintf(stderr, " GameDir: %s\n", g_game_dir);
         fprintf(stderr, " SaveDir: %s\n", g_save_dir);
-        fprintf(stderr, " Press F8 in-game to toggle Auto / Xbox / PS5 DualSense icons\n");
+        fprintf(stderr, " Hotkeys: Alt+Enter / Cmd+Ctrl+F = Fullscreen, F8 = Xbox/PS5 icons\n");
         fprintf(stderr, "============================================================\n");
 
         int rc = bayo_runtime_run(exe_path);
