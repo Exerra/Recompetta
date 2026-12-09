@@ -15,6 +15,7 @@
 #import <Metal/Metal.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <mutex>
 #include <unordered_map>
 #include <vector>
 
@@ -33,6 +34,7 @@ struct IconCacheEntry {
 };
 
 static std::unordered_map<uint64_t, IconCacheEntry> g_icon_cache;
+static std::mutex g_icon_cache_mtx;
 static bool g_log_ui_hashes = false;
 
 extern "C" void bayo_icons_set_log_hashes(bool enabled) {
@@ -93,6 +95,9 @@ static id<MTLTexture> load_png_as_mtl_texture(id<MTLDevice> dev, const char *rel
 id<MTLTexture> bayo_icons_maybe_override(id<MTLDevice> dev, uint64_t tex_hash, uint32_t w, uint32_t h, id<MTLTexture> orig_tex) {
     if (!tex_hash || !orig_tex) return orig_tex;
 
+    /* Draw calls can come from several guest job threads; the cache (and the
+     * reference returned by operator[]) is not safe to touch concurrently. */
+    std::lock_guard<std::mutex> lock(g_icon_cache_mtx);
     auto &entry = g_icon_cache[tex_hash];
     if (!entry.checked) {
         entry.checked = true;

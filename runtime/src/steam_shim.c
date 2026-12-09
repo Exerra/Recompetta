@@ -250,6 +250,53 @@ static void sc_GetMotionData(XCtx *c, void *u) {
     ret_stdcall(c, sret, 12);
 }
 
+/* --- ISteamUserStats -------------------------------------------------------
+ * Every method is __thiscall: the callee must pop exactly its stack arguments.
+ * A generic stub that pops nothing leaks 4 bytes per call and eventually
+ * corrupts the caller's stack ("returned to unexpected eip=0x00000001"). */
+#define STATS_ACH_COUNT 4
+static const char *g_ach_names[STATS_ACH_COUNT] = {
+    "ACH_ANGELS_KILLED", "ACH_PROLOGUE_CLEAR", "ACH_WITCH_TIME", "ACH_GAME_CLEAR"
+};
+static u32 g_ach_name_va[STATS_ACH_COUNT];
+static u32 stats_empty_str(void) {
+    static u32 s = 0;
+    if (!s) s = bayo_strdup("");
+    return s;
+}
+static void stats_GetNumAchievements(XCtx *c, void *u) { (void)u; ret_stdcall(c, STATS_ACH_COUNT, 0); }
+static void stats_GetAchievementName(XCtx *c, void *u) {
+    (void)u;
+    u32 idx = g_arg(c, 0), s;
+    if (idx < STATS_ACH_COUNT) {
+        if (!g_ach_name_va[idx]) g_ach_name_va[idx] = bayo_strdup(g_ach_names[idx]);
+        s = g_ach_name_va[idx];
+    } else s = stats_empty_str();
+    ret_stdcall(c, s, 4);
+}
+static void stats_GetAchievementDisplayAttribute(XCtx *c, void *u) {
+    (void)u; ret_stdcall(c, stats_empty_str(), 8);
+}
+static void stats_GetLeaderboardName(XCtx *c, void *u) {
+    (void)u; ret_stdcall(c, stats_empty_str(), 4);
+}
+static void stats_GetAchievement(XCtx *c, void *u) {
+    (void)u; u32 pb = g_arg(c, 1); if (pb) M8(pb) = 0; ret_stdcall(c, 0, 8);
+}
+static void stats_GetAchievementAndUnlockTime(XCtx *c, void *u) {
+    (void)u; u32 pb = g_arg(c, 1), pt = g_arg(c, 2);
+    if (pb) M8(pb) = 0;
+    if (pt) M32(pt) = 0;
+    ret_stdcall(c, 0, 12);
+}
+static void stats_GetStatInt(XCtx *c, void *u) {
+    (void)u; u32 o = g_arg(c, 1); if (o) M32(o) = 0; ret_stdcall(c, 0, 8);
+}
+static void stats_GetStatFloat(XCtx *c, void *u) {
+    (void)u; u32 o = g_arg(c, 1); if (o) M32(o) = 0; ret_stdcall(c, 0, 8);
+}
+static void st_ret0_64_12(XCtx *c, void *u) { (void)u; c->edx = 0; ret_stdcall(c, 0, 12); }
+
 static void init_steam_ifaces(void) {
     if (g_iface_user) return;
     /* SteamUser019 */
@@ -315,27 +362,53 @@ static void init_steam_ifaces(void) {
         u32 v = bayo_create_com_vtable(vt, 48, NULL, "ISteamRemoteStorage");
         g_iface_rs = bayo_alloc_com(16); M32(g_iface_rs) = v;
     }
-    /* ISteamUserStats011 */
+    /* ISteamUserStats011 - stack clean-up sizes must match the real methods */
     {
         BayoComFn vt[48]; for (int i = 0; i < 48; i++) vt[i] = st_ret0_0;
-        vt[0] = st_ret1_0;    /* RequestCurrentStats */
-        vt[1] = st_ret0_8;    /* GetStat(int) */
-        vt[2] = st_ret0_8;    /* GetStat(float) */
-        vt[3] = st_ret0_8;    /* SetStat(int) */
-        vt[4] = st_ret0_8;    /* SetStat(float) */
-        vt[5] = st_ret0_16;   /* UpdateAvgRateStat */
-        vt[6] = st_ret0_8;    /* GetAchievement */
-        vt[7] = st_ret0_4;    /* SetAchievement */
-        vt[8] = st_ret0_4;    /* ClearAchievement */
-        vt[9] = st_ret0_12;   /* GetAchievementAndUnlockTime */
-        vt[10]= st_ret1_0;    /* StoreStats */
-        vt[11]= st_ret0_4;    /* GetAchievementIcon */
-        vt[12]= st_ret0_8;    /* GetAchievementDisplayAttribute */
-        vt[13]= st_ret0_12;   /* IndicateAchievementProgress */
-        vt[22]= st_ret0_12;   /* FindOrCreateLeaderboard */
-        vt[23]= st_ret0_64_4; /* FindLeaderboard */
-        vt[24]= st_ret0_8;    /* GetLeaderboardName */
-        vt[25]= st_ret0_8;    /* GetLeaderboardEntryCount */
+        vt[0] = st_ret1_0;              /* RequestCurrentStats()                    */
+        vt[1] = stats_GetStatInt;       /* GetStat(name, int*)                (8)    */
+        vt[2] = stats_GetStatFloat;     /* GetStat(name, float*)              (8)    */
+        vt[3] = st_ret0_8;              /* SetStat(name, int)                 (8)    */
+        vt[4] = st_ret0_8;              /* SetStat(name, float)               (8)    */
+        vt[5] = st_ret0_16;             /* UpdateAvgRateStat                  (16)   */
+        vt[6] = stats_GetAchievement;   /* GetAchievement(name, bool*)        (8)    */
+        vt[7] = st_ret0_4;              /* SetAchievement(name)               (4)    */
+        vt[8] = st_ret0_4;              /* ClearAchievement(name)             (4)    */
+        vt[9] = stats_GetAchievementAndUnlockTime; /* (name, bool*, uint32*)  (12)   */
+        vt[10]= st_ret1_0;              /* StoreStats()                             */
+        vt[11]= st_ret0_4;              /* GetAchievementIcon(name)           (4)    */
+        vt[12]= stats_GetAchievementDisplayAttribute; /* (name, attr)           (8)    */
+        vt[13]= st_ret0_12;             /* IndicateAchievementProgress        (12)   */
+        vt[14]= stats_GetNumAchievements; /* GetNumAchievements()                     */
+        vt[15]= stats_GetAchievementName; /* GetAchievementName(idx)           (4)    */
+        vt[16]= st_ret0_8;              /* RequestUserStats(CSteamID)         (8)    */
+        vt[17]= st_ret0_16;             /* GetUserStat(name, int*)            (16)   */
+        vt[18]= st_ret0_16;             /* GetUserStat(name, float*)          (16)   */
+        vt[19]= st_ret0_16;             /* GetUserAchievement                 (16)   */
+        vt[20]= st_ret0_20;             /* GetUserAchievementAndUnlockTime    (20)   */
+        vt[21]= st_ret0_4;              /* ResetAllStats(bool)                (4)    */
+        vt[22]= st_ret0_64_12;          /* FindOrCreateLeaderboard            (12)   */
+        vt[23]= st_ret0_64_4;           /* FindLeaderboard(name)              (4)    */
+        vt[24]= stats_GetLeaderboardName; /* GetLeaderboardName(lb)           (4)    */
+        vt[25]= st_ret0_4;              /* GetLeaderboardEntryCount           (4)    */
+        vt[26]= st_ret0_4;              /* GetLeaderboardSortMethod           (4)    */
+        vt[27]= st_ret0_4;              /* GetLeaderboardDisplayType          (4)    */
+        vt[28]= st_ret0_16;             /* DownloadLeaderboardEntries         (16)   */
+        vt[29]= st_ret0_12;             /* DownloadLeaderboardEntriesForUsers (12)   */
+        vt[30]= st_ret0_20;             /* GetDownloadedLeaderboardEntry      (20)   */
+        vt[31]= st_ret0_20;             /* UploadLeaderboardScore            (20)   */
+        vt[32]= st_ret0_12;             /* AttachLeaderboardUGC               (12)   */
+        vt[33]= st_ret0_0;              /* GetNumberOfCurrentPlayers()               */
+        vt[34]= st_ret0_0;              /* RequestGlobalAchievementPercentages()     */
+        vt[35]= st_ret0_16;             /* GetMostAchievedAchievementInfo     (16)   */
+        vt[36]= st_ret0_20;             /* GetNextMostAchievedAchievementInfo (20)   */
+        vt[37]= st_ret0_8;              /* GetAchievementAchievedPercent      (8)    */
+        vt[38]= st_ret0_4;              /* RequestGlobalStats(int)            (4)    */
+        vt[39]= st_ret0_8;              /* GetGlobalStat(name, int64*)        (8)    */
+        vt[40]= st_ret0_8;              /* GetGlobalStat(name, double*)       (8)    */
+        vt[41]= st_ret0_12;             /* GetGlobalStatHistory(int64*)       (12)   */
+        vt[42]= st_ret0_12;             /* GetGlobalStatHistory(double*)      (12)   */
+        vt[43]= st_ret0_12;             /* GetAchievementProgressLimits       (12)   */
         u32 v = bayo_create_com_vtable(vt, 48, NULL, "ISteamUserStats");
         g_iface_stats = bayo_alloc_com(16); M32(g_iface_stats) = v;
     }
