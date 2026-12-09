@@ -345,7 +345,7 @@ static void m_D3DXCreateTextureFromFileInMemoryEx(XCtx *c) {
     u32 info_va = g_arg(c, 12);
     u32 ppTex = g_arg(c, 14);
     u32 w = 0, h = 0, fmt = 0;
-    u32 tex = (src && len >= 128) ? bayo_d3d9_create_texture_from_dds(dev, src, len, false, &w, &h, &fmt) : 0;
+    u32 tex = (src && len >= 18) ? bayo_d3d9_create_texture_from_dds(dev, src, len, false, &w, &h, &fmt) : 0;
     if (info_va && tex) {
         M32(info_va + 0)  = w;
         M32(info_va + 4)  = h;
@@ -393,12 +393,14 @@ typedef struct CTabVar {
     u16  reg_set;   /* 0=BOOL, 1=INT4, 2=FLOAT4, 3=SAMPLER */
     u16  reg_index;
     u16  reg_count;
-    u16  rows, cols;
+    u16  pclass;    /* D3DXPARAMETER_CLASS: 0=SCALAR,1=VEC,2=MAT_ROWS,3=MAT_COLS,4=OBJ */
+    u16  ptype;     /* D3DXPARAMETER_TYPE: 3=FLOAT */
+    u16  rows, cols, elems;
 } CTabVar;
 
 typedef struct CTabObj {
     bool    is_ps;
-    CTabVar vars[32];
+    CTabVar vars[64];
     int     count;
 } CTabObj;
 
@@ -443,17 +445,32 @@ static CTabVar *ctab_resolve_handle(CTabObj *t, u32 h, u32 *out_elem_offset) {
                 return &t->vars[i];
             }
         }
+        /* Fallback: HLSL "g_Texture0" -> compiled CTAB sampler "g_Sampler0" */
+        if (strncmp(base, "g_Texture", 9) == 0) {
+            char alt[64];
+            snprintf(alt, sizeof(alt), "g_Sampler%s", base + 9);
+            for (int i = 0; i < t->count; i++) {
+                const char *vn = t->vars[i].name;
+                if (vn[0] == '$') vn++;
+                if (strcmp(vn, alt) == 0) {
+                    if (out_elem_offset) *out_elem_offset = arr_idx;
+                    return &t->vars[i];
+                }
+            }
+        }
     }
     return NULL;
 }
 
-static void ctab_add_var(CTabObj *t, const char *name, u16 rset, u16 ridx, u16 rcnt, u16 rows, u16 cols) {
-    if (t->count >= 32) return;
+static void ctab_add_var(CTabObj *t, const char *name, u16 rset, u16 ridx, u16 rcnt, u16 pclass, u16 ptype, u16 rows, u16 cols, u16 elems) {
+    if (t->count >= 64) return;
     CTabVar *v = &t->vars[t->count++];
     strncpy(v->name, name, sizeof(v->name) - 1);
     v->name[sizeof(v->name) - 1] = 0;
     v->name_va = bayo_strdup(v->name);
-    v->reg_set = rset; v->reg_index = ridx; v->reg_count = rcnt; v->rows = rows; v->cols = cols;
+    v->reg_set = rset; v->reg_index = ridx; v->reg_count = rcnt;
+    v->pclass = pclass; v->ptype = ptype;
+    v->rows = rows ? rows : 1; v->cols = cols ? cols : 1; v->elems = elems ? elems : 1;
 }
 
 static void ctab_GetDesc(XCtx *c, void *u) {
@@ -481,10 +498,12 @@ static void ctab_GetConstantDesc(XCtx *c, void *u) {
         M32(pDesc + 4)  = v->reg_set;
         M32(pDesc + 8)  = v->reg_index + eoff;
         M32(pDesc + 12) = v->reg_count;
+        M32(pDesc + 16) = v->pclass;
+        M32(pDesc + 20) = v->ptype;
         M32(pDesc + 24) = v->rows;
         M32(pDesc + 28) = v->cols;
-        M32(pDesc + 32) = 1; /* Elements */
-        M32(pDesc + 40) = v->reg_count * 16; /* Bytes */
+        M32(pDesc + 32) = v->elems;
+        M32(pDesc + 40) = (u32)v->rows * (u32)v->cols * (u32)v->elems * 4u; /* Bytes */
         if (pCount) M32(pCount) = 1;
         ret_stdcall(c, 0, 16);
         return;
@@ -540,6 +559,36 @@ static void ctab_GetConstantByName(XCtx *c, void *u) {
     ret_stdcall(c, 0u, 12);
 }
 
+static void ctab_SetFloat(XCtx *c, void *u) {
+    (void)u;
+    CTabObj *t = get_ctab_obj(g_arg(c, 0));
+    u32 eoff = 0;
+    CTabVar *v = ctab_resolve_handle(t, g_arg(c, 2), &eoff);
+    if (v) {
+        float val = g_argf(c, 3);
+        float vec[4] = { val, val, val, val };
+        bayo_d3d9_set_shader_const_f(t->is_ps, v->reg_index + eoff, vec, 1);
+    }
+    ret_stdcall(c, 0, 16);
+}
+
+static void ctab_SetFloatArray(XCtx *c, void *u) {
+    (void)u;
+    CTabObj *t = get_ctab_obj(g_arg(c, 0));
+    u32 eoff = 0;
+    CTabVar *v = ctab_resolve_handle(t, g_arg(c, 2), &eoff);
+    u32 pf = g_arg(c, 3), cnt = g_arg(c, 4);
+    if (v && pf && cnt) {
+        u32 vecs = (cnt + 3) / 4;
+        if (vecs > 64) vecs = 64;
+        float tmp[64 * 4];
+        memset(tmp, 0, vecs * 16);
+        memcpy(tmp, gptr(pf), (cnt < vecs * 4 ? cnt : vecs * 4) * 4);
+        bayo_d3d9_set_shader_const_f(t->is_ps, v->reg_index + eoff, tmp, vecs);
+    }
+    ret_stdcall(c, 0, 20);
+}
+
 static void ctab_SetVector(XCtx *c, void *u) {
     (void)u;
     CTabObj *t = get_ctab_obj(g_arg(c, 0));
@@ -552,6 +601,37 @@ static void ctab_SetVector(XCtx *c, void *u) {
     ret_stdcall(c, 0, 16);
 }
 
+static void ctab_SetVectorArray(XCtx *c, void *u) {
+    (void)u;
+    CTabObj *t = get_ctab_obj(g_arg(c, 0));
+    u32 eoff = 0;
+    CTabVar *v = ctab_resolve_handle(t, g_arg(c, 2), &eoff);
+    u32 pVec = g_arg(c, 3), cnt = g_arg(c, 4);
+    if (v && pVec && cnt) {
+        bayo_d3d9_set_shader_const_f(t->is_ps, v->reg_index + eoff, (const float *)gptr(pVec), cnt);
+    }
+    ret_stdcall(c, 0, 20);
+}
+
+static u32 ctab_mat_reg_stride(const CTabVar *v) {
+    /* Column-major (cls==3) packs `cols` float4 regs per matrix (e.g. 4x3 -> 3 regs!);
+     * Row-major (cls==2) packs `rows` float4 regs per matrix. */
+    u32 s = (v->pclass == 2) ? (u32)v->rows : (u32)v->cols;
+    if (s == 0 || s > 4) s = 4;
+    if (v->elems <= 1 && v->reg_count > 0 && v->reg_count < s) s = v->reg_count;
+    return s;
+}
+
+static void ctab_write_mat(bool is_ps, u32 reg, const float *m, u32 regs, bool transpose) {
+    if (transpose) {
+        float tr[16];
+        for (int r = 0; r < 4; r++) for (int col = 0; col < 4; col++) tr[r * 4 + col] = m[col * 4 + r];
+        bayo_d3d9_set_shader_const_f(is_ps, reg, tr, regs);
+    } else {
+        bayo_d3d9_set_shader_const_f(is_ps, reg, m, regs);
+    }
+}
+
 static void ctab_SetMatrix(XCtx *c, void *u) {
     (void)u;
     CTabObj *t = get_ctab_obj(g_arg(c, 0));
@@ -559,12 +639,55 @@ static void ctab_SetMatrix(XCtx *c, void *u) {
     CTabVar *v = ctab_resolve_handle(t, g_arg(c, 2), &eoff);
     u32 pMat = g_arg(c, 3);
     if (v && pMat) {
-        const float *m = (const float *)gptr(pMat);
-        float tr[16];
-        for (int r = 0; r < 4; r++) for (int col = 0; col < 4; col++) tr[r * 4 + col] = m[col * 4 + r];
-        bayo_d3d9_set_shader_const_f(t->is_ps, v->reg_index + eoff, tr, 4);
+        u32 stride = ctab_mat_reg_stride(v);
+        bool do_tr = (v->pclass != 2); /* Column-major (default) transposes D3DXMATRIX */
+        ctab_write_mat(t->is_ps, v->reg_index + eoff * stride, (const float *)gptr(pMat), stride, do_tr);
     }
     ret_stdcall(c, 0, 16);
+}
+
+static void ctab_SetMatrixArray(XCtx *c, void *u) {
+    (void)u;
+    CTabObj *t = get_ctab_obj(g_arg(c, 0));
+    u32 eoff = 0;
+    CTabVar *v = ctab_resolve_handle(t, g_arg(c, 2), &eoff);
+    u32 pMat = g_arg(c, 3), cnt = g_arg(c, 4);
+    if (v && pMat && cnt) {
+        u32 stride = ctab_mat_reg_stride(v);
+        bool do_tr = (v->pclass != 2);
+        u32 max_regs = v->reg_count ? v->reg_count : (cnt * stride);
+        for (u32 k = 0; k < cnt && k < 64; k++) {
+            u32 roff = (eoff + k) * stride;
+            if (roff >= max_regs) break;
+            u32 n = stride;
+            if (roff + n > max_regs) n = max_regs - roff;
+            ctab_write_mat(t->is_ps, v->reg_index + roff, (const float *)gptr(pMat + k * 64), n, do_tr);
+        }
+    }
+    ret_stdcall(c, 0, 20);
+}
+
+static void ctab_SetMatrixPointerArray(XCtx *c, void *u) {
+    (void)u;
+    CTabObj *t = get_ctab_obj(g_arg(c, 0));
+    u32 eoff = 0;
+    CTabVar *v = ctab_resolve_handle(t, g_arg(c, 2), &eoff);
+    u32 ppMat = g_arg(c, 3), cnt = g_arg(c, 4);
+    if (v && ppMat && cnt) {
+        u32 stride = ctab_mat_reg_stride(v);
+        bool do_tr = (v->pclass != 2);
+        u32 max_regs = v->reg_count ? v->reg_count : (cnt * stride);
+        for (u32 k = 0; k < cnt && k < 64; k++) {
+            u32 mva = M32(ppMat + k * 4);
+            u32 roff = (eoff + k) * stride;
+            if (roff >= max_regs) break;
+            if (!mva) continue;
+            u32 n = stride;
+            if (roff + n > max_regs) n = max_regs - roff;
+            ctab_write_mat(t->is_ps, v->reg_index + roff, (const float *)gptr(mva), n, do_tr);
+        }
+    }
+    ret_stdcall(c, 0, 20);
 }
 
 static void ctab_SetMatrixTranspose(XCtx *c, void *u) {
@@ -574,9 +697,55 @@ static void ctab_SetMatrixTranspose(XCtx *c, void *u) {
     CTabVar *v = ctab_resolve_handle(t, g_arg(c, 2), &eoff);
     u32 pMat = g_arg(c, 3);
     if (v && pMat) {
-        bayo_d3d9_set_shader_const_f(t->is_ps, v->reg_index + eoff, (const float *)gptr(pMat), 4);
+        u32 stride = ctab_mat_reg_stride(v);
+        bool do_tr = (v->pclass == 2);
+        ctab_write_mat(t->is_ps, v->reg_index + eoff * stride, (const float *)gptr(pMat), stride, do_tr);
     }
     ret_stdcall(c, 0, 16);
+}
+
+static void ctab_SetMatrixTransposeArray(XCtx *c, void *u) {
+    (void)u;
+    CTabObj *t = get_ctab_obj(g_arg(c, 0));
+    u32 eoff = 0;
+    CTabVar *v = ctab_resolve_handle(t, g_arg(c, 2), &eoff);
+    u32 pMat = g_arg(c, 3), cnt = g_arg(c, 4);
+    if (v && pMat && cnt) {
+        u32 stride = ctab_mat_reg_stride(v);
+        bool do_tr = (v->pclass == 2);
+        u32 max_regs = v->reg_count ? v->reg_count : (cnt * stride);
+        for (u32 k = 0; k < cnt && k < 64; k++) {
+            u32 roff = (eoff + k) * stride;
+            if (roff >= max_regs) break;
+            u32 n = stride;
+            if (roff + n > max_regs) n = max_regs - roff;
+            ctab_write_mat(t->is_ps, v->reg_index + roff, (const float *)gptr(pMat + k * 64), n, do_tr);
+        }
+    }
+    ret_stdcall(c, 0, 20);
+}
+
+static void ctab_SetMatrixTransposePointerArray(XCtx *c, void *u) {
+    (void)u;
+    CTabObj *t = get_ctab_obj(g_arg(c, 0));
+    u32 eoff = 0;
+    CTabVar *v = ctab_resolve_handle(t, g_arg(c, 2), &eoff);
+    u32 ppMat = g_arg(c, 3), cnt = g_arg(c, 4);
+    if (v && ppMat && cnt) {
+        u32 stride = ctab_mat_reg_stride(v);
+        bool do_tr = (v->pclass == 2);
+        u32 max_regs = v->reg_count ? v->reg_count : (cnt * stride);
+        for (u32 k = 0; k < cnt && k < 64; k++) {
+            u32 mva = M32(ppMat + k * 4);
+            u32 roff = (eoff + k) * stride;
+            if (roff >= max_regs) break;
+            if (!mva) continue;
+            u32 n = stride;
+            if (roff + n > max_regs) n = max_regs - roff;
+            ctab_write_mat(t->is_ps, v->reg_index + roff, (const float *)gptr(mva), n, do_tr);
+        }
+    }
+    ret_stdcall(c, 0, 20);
 }
 
 static void ctab_SetValue(XCtx *c, void *u) {
@@ -585,8 +754,14 @@ static void ctab_SetValue(XCtx *c, void *u) {
     u32 eoff = 0;
     CTabVar *v = ctab_resolve_handle(t, g_arg(c, 2), &eoff);
     u32 pData = g_arg(c, 3), bytes = g_arg(c, 4);
-    if (v && pData && bytes >= 16) {
-        bayo_d3d9_set_shader_const_f(t->is_ps, v->reg_index + eoff, (const float *)gptr(pData), bytes / 16);
+    if (v && pData && bytes > 0) {
+        u32 vecs = (bytes + 15u) / 16u;
+        if (vecs > 256u) vecs = 256u;
+        float tmp[256 * 4];
+        memset(tmp, 0, vecs * 16u);
+        u32 copy = (bytes < vecs * 16u) ? bytes : (vecs * 16u);
+        memcpy(tmp, gptr(pData), copy);
+        bayo_d3d9_set_shader_const_f(t->is_ps, v->reg_index + eoff, tmp, vecs);
     }
     ret_stdcall(c, 0, 20);
 }
@@ -608,10 +783,10 @@ static u32 create_ctab_from_bytecode(const u32 *words) {
         vt[12] = ctab_SetValue;
         vt[13] = ctab_stub16; vt[14] = ctab_stub20;
         vt[15] = ctab_stub16; vt[16] = ctab_stub20;
-        vt[17] = ctab_stub16; vt[18] = ctab_stub20;
-        vt[19] = ctab_SetVector; vt[20] = ctab_stub20;
-        vt[21] = ctab_SetMatrix; vt[22] = ctab_stub20; vt[23] = ctab_stub20;
-        vt[24] = ctab_SetMatrixTranspose; vt[25] = ctab_stub20; vt[26] = ctab_stub20;
+        vt[17] = ctab_SetFloat;  vt[18] = ctab_SetFloatArray;
+        vt[19] = ctab_SetVector; vt[20] = ctab_SetVectorArray;
+        vt[21] = ctab_SetMatrix; vt[22] = ctab_SetMatrixArray; vt[23] = ctab_SetMatrixPointerArray;
+        vt[24] = ctab_SetMatrixTranspose; vt[25] = ctab_SetMatrixTransposeArray; vt[26] = ctab_SetMatrixTransposePointerArray;
         g_vt_ctab = bayo_create_com_vtable(vt, 27, NULL, "ID3DXConstantTable");
     }
 
@@ -633,14 +808,14 @@ static u32 create_ctab_from_bytecode(const u32 *words) {
                 if (cnt >= 1 && words[i + 1] == 0x58465942u /* 'BYFX' */) {
                     /* Bayonetta's 4 .fx shaders: VS has ViewProj/World/UVPos; PS has MatrialColor/OutLineColor/Sampler0 */
                     if (!t->is_ps) {
-                        ctab_add_var(t, "g_ViewProjMatrix", 2, 54, 4, 4, 4);
-                        ctab_add_var(t, "g_WorldMatrix",    2, 58, 4, 4, 4);
-                        ctab_add_var(t, "g_UVPos",          2, 63, 1, 1, 4);
+                        ctab_add_var(t, "g_ViewProjMatrix", 2, 54, 4, 3, 3, 4, 4, 1);
+                        ctab_add_var(t, "g_WorldMatrix",    2, 58, 4, 3, 3, 4, 4, 1);
+                        ctab_add_var(t, "g_UVPos",          2, 63, 1, 1, 3, 1, 4, 1);
                     } else {
-                        ctab_add_var(t, "g_MatrialColor",   2, 62, 1, 1, 4);
-                        ctab_add_var(t, "g_OutLineColor",   2, 63, 1, 1, 4);
-                        ctab_add_var(t, "g_Sampler0",       3, 0,  1, 1, 1);
-                        ctab_add_var(t, "g_Texture0",       3, 0,  1, 1, 1);
+                        ctab_add_var(t, "g_MatrialColor",   2, 62, 1, 1, 3, 1, 4, 1);
+                        ctab_add_var(t, "g_OutLineColor",   2, 63, 1, 1, 3, 1, 4, 1);
+                        ctab_add_var(t, "g_Sampler0",       3, 0,  1, 4, 10, 1, 1, 1);
+                        ctab_add_var(t, "g_Texture0",       3, 0,  1, 4, 10, 1, 1, 1);
                     }
                     found = true;
                     break;
@@ -650,15 +825,24 @@ static u32 create_ctab_from_bytecode(const u32 *words) {
                     u32 byte_len = (cnt - 1) * 4;
                     u32 num_consts = *(const u32 *)(base + 12);
                     u32 const_off  = *(const u32 *)(base + 16);
-                    for (u32 k = 0; k < num_consts && k < 32; k++) {
+                    for (u32 k = 0; k < num_consts && k < 64; k++) {
                         u32 co = const_off + k * 20;
                         if (co + 20 > byte_len) break;
                         u32 name_off = *(const u32 *)(base + co + 0);
                         u16 rset     = *(const u16 *)(base + co + 4);
                         u16 ridx     = *(const u16 *)(base + co + 6);
                         u16 rcnt     = *(const u16 *)(base + co + 8);
+                        u32 type_off = *(const u32 *)(base + co + 12);
+                        u16 pcls = 1, ptyp = 3, rows = 1, cols = 4, elems = 1;
+                        if (type_off + 10 <= byte_len) {
+                            pcls  = *(const u16 *)(base + type_off + 0);
+                            ptyp  = *(const u16 *)(base + type_off + 2);
+                            rows  = *(const u16 *)(base + type_off + 4);
+                            cols  = *(const u16 *)(base + type_off + 6);
+                            elems = *(const u16 *)(base + type_off + 8);
+                        }
                         if (name_off < byte_len) {
-                            ctab_add_var(t, (const char *)(base + name_off), rset, ridx, rcnt, 1, 4);
+                            ctab_add_var(t, (const char *)(base + name_off), rset, ridx, rcnt, pcls, ptyp, rows, cols, elems);
                         }
                     }
                     found = true;

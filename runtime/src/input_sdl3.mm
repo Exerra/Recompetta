@@ -24,6 +24,7 @@ static u8            g_mouse_btns[4];
 
 extern SDL_Window *g_sdl_window;
 extern volatile uint64_t g_bayo_frame_count;
+extern "C" void bayo_d3d9_request_frame_dump(void);
 
 BayoIconStyle bayo_get_active_icon_style(void) {
     if (g_icon_override != ICON_STYLE_AUTO) return g_icon_override;
@@ -118,6 +119,10 @@ void bayo_input_process_sdl_event(const SDL_Event *ev) {
             /* F8 cycles controller icons live: Auto -> PS5 -> Xbox! */
             if (ev->key.scancode == SDL_SCANCODE_F8 && !ev->key.repeat) {
                 bayo_set_icon_style_override(((int)g_icon_override + 1) % 3);
+            }
+            /* F9 dumps one full frame of D3D9 draw calls + screenshot for live debugging */
+            if (ev->key.scancode == SDL_SCANCODE_F9 && !ev->key.repeat) {
+                bayo_d3d9_request_frame_dump();
             }
             u8 dik = sdl_scancode_to_dik(ev->key.scancode);
             if (dik) g_di_keys[dik] = 0x80;

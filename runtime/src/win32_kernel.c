@@ -75,10 +75,11 @@ typedef struct WinHandle {
     } u;
 } WinHandle;
 
-#define MAX_HANDLES 4096
+#define MAX_HANDLES 16384
+#define MAX_TIDS    4096
 #define HANDLE_BASE 0x1000u
 static WinHandle g_handles[MAX_HANDLES];
-static WinThread *g_threads_by_tid[512];
+static WinThread *g_threads_by_tid[MAX_TIDS];
 static pthread_mutex_t g_handle_mtx = PTHREAD_MUTEX_INITIALIZER;
 static u32 g_next_tid = 2;
 
@@ -113,14 +114,18 @@ static WinHandle *get_handle(u32 h) {
 /* ============================================================================
  * Critical Sections (maps guest 24-byte RTL_CRITICAL_SECTION -> pthread_mutex)
  * ============================================================================ */
-#define MAX_CS 2048
+#define MAX_CS 16384
 typedef struct CsSlot {
     u32 guest_va;
+    u8  inited;
+    u8  in_use;
+    int next_free;
     pthread_mutex_t mtx;
 } CsSlot;
 
 static CsSlot g_cs_table[MAX_CS];
 static int g_cs_cnt = 0;
+static int g_cs_free_head = -1;
 static pthread_mutex_t g_cs_alloc_mtx = PTHREAD_MUTEX_INITIALIZER;
 
 static pthread_mutex_t *cs_get(u32 cs_va, bool create) {
@@ -128,7 +133,7 @@ static pthread_mutex_t *cs_get(u32 cs_va, bool create) {
     u32 tag = M32(cs_va);
     if (tag >= 0xC5000001u && tag < 0xC5000001u + (u32)MAX_CS) {
         u32 idx = tag - 0xC5000001u;
-        if (g_cs_table[idx].guest_va == cs_va) return &g_cs_table[idx].mtx;
+        if (g_cs_table[idx].in_use && g_cs_table[idx].guest_va == cs_va) return &g_cs_table[idx].mtx;
     }
     if (!create) return NULL;
     pthread_mutex_lock(&g_cs_alloc_mtx);
@@ -136,23 +141,32 @@ static pthread_mutex_t *cs_get(u32 cs_va, bool create) {
     tag = M32(cs_va);
     if (tag >= 0xC5000001u && tag < 0xC5000001u + (u32)MAX_CS) {
         u32 idx = tag - 0xC5000001u;
-        if (g_cs_table[idx].guest_va == cs_va) {
+        if (g_cs_table[idx].in_use && g_cs_table[idx].guest_va == cs_va) {
             pthread_mutex_unlock(&g_cs_alloc_mtx);
             return &g_cs_table[idx].mtx;
         }
     }
-    if (g_cs_cnt >= MAX_CS) {
+    int idx = -1;
+    if (g_cs_free_head >= 0) {
+        idx = g_cs_free_head;
+        g_cs_free_head = g_cs_table[idx].next_free;
+    } else if (g_cs_cnt < MAX_CS) {
+        idx = g_cs_cnt++;
+    } else {
         pthread_mutex_unlock(&g_cs_alloc_mtx);
-        fprintf(stderr, "[bayo] FATAL: MAX_CS exceeded\n");
+        fprintf(stderr, "[bayo] FATAL: MAX_CS exceeded (%d active)\n", MAX_CS);
         abort();
     }
-    int idx = g_cs_cnt++;
+    if (!g_cs_table[idx].inited) {
+        pthread_mutexattr_t attr;
+        pthread_mutexattr_init(&attr);
+        pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+        pthread_mutex_init(&g_cs_table[idx].mtx, &attr);
+        pthread_mutexattr_destroy(&attr);
+        g_cs_table[idx].inited = 1;
+    }
     g_cs_table[idx].guest_va = cs_va;
-    pthread_mutexattr_t attr;
-    pthread_mutexattr_init(&attr);
-    pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
-    pthread_mutex_init(&g_cs_table[idx].mtx, &attr);
-    pthread_mutexattr_destroy(&attr);
+    g_cs_table[idx].in_use = 1;
     M32(cs_va) = 0xC5000001u + (u32)idx;
     pthread_mutex_unlock(&g_cs_alloc_mtx);
     return &g_cs_table[idx].mtx;
@@ -173,7 +187,21 @@ static void k32_InitializeCriticalSectionAndSpinCount(XCtx *c) {
 static void k32_SetCriticalSectionSpinCount(XCtx *c) { ret_stdcall(c, 0, 8); }
 static void k32_DeleteCriticalSection(XCtx *c) {
     u32 cs = g_arg(c, 0);
-    if (cs) M32(cs) = 0;
+    if (cs) {
+        u32 tag = M32(cs);
+        M32(cs) = 0;
+        if (tag >= 0xC5000001u && tag < 0xC5000001u + (u32)MAX_CS) {
+            u32 idx = tag - 0xC5000001u;
+            pthread_mutex_lock(&g_cs_alloc_mtx);
+            if (g_cs_table[idx].in_use && g_cs_table[idx].guest_va == cs) {
+                g_cs_table[idx].guest_va = 0;
+                g_cs_table[idx].in_use = 0;
+                g_cs_table[idx].next_free = g_cs_free_head;
+                g_cs_free_head = (int)idx;
+            }
+            pthread_mutex_unlock(&g_cs_alloc_mtx);
+        }
+    }
     ret_stdcall(c, 0, 4);
 }
 static void k32_EnterCriticalSection(XCtx *c) {
@@ -194,7 +222,7 @@ static void k32_LeaveCriticalSection(XCtx *c) {
  * ============================================================================ */
 void bayo_mark_current_thread_finished(u32 exit_code) {
     u32 tid = xrc_tls_v.teb ? M32(xrc_tls_v.teb + 0x24u) : 0u;
-    if (tid < 512 && g_threads_by_tid[tid]) {
+    if (tid < MAX_TIDS && g_threads_by_tid[tid]) {
         WinThread *wt = g_threads_by_tid[tid];
         pthread_mutex_lock(&wt->mtx);
         wt->exit_code = exit_code;
@@ -243,7 +271,7 @@ u32 bayo_spawn_guest_thread(u32 entry_va, u32 param, int suspended, u32 *out_tid
     pthread_cond_init(&wt->cond, NULL);
     pthread_mutex_lock(&g_handle_mtx);
     wt->tid = g_next_tid++;
-    if (wt->tid < 512) g_threads_by_tid[wt->tid] = wt;
+    if (wt->tid < MAX_TIDS) g_threads_by_tid[wt->tid] = wt;
     pthread_mutex_unlock(&g_handle_mtx);
     wt->entry_va = entry_va;
     wt->param = param;
@@ -467,7 +495,7 @@ static void k32_GetExitCodeThread(XCtx *c) {
 }
 static void k32_OpenThread(XCtx *c) {
     u32 tid = g_arg(c, 2);
-    if (tid < 512 && g_threads_by_tid[tid]) {
+    if (tid < MAX_TIDS && g_threads_by_tid[tid]) {
         u32 h = alloc_handle(HK_THREAD);
         if (h) get_handle(h)->u.thr = g_threads_by_tid[tid];
         ret_stdcall(c, h, 12);

@@ -292,7 +292,11 @@ def translate_shader(blob: bytes, is_ps: bool, fn_name: str):
             lines.append("    int aL = 0;")
         for rn, (u, ui) in sorted(vs_inputs.items()):
             sl = attr_slot(u, ui)
-            lines.append(f"    float4 v{rn} = in.a{sl};")
+            if u == 2:
+                # BLENDINDICES (D3DDECLTYPE_UBYTE4 -> MTLVertexFormatUChar4Normalized): exact 0..255 float4!
+                lines.append(f"    float4 v{rn} = rint(in.a{sl} * 255.0f);")
+            else:
+                lines.append(f"    float4 v{rn} = in.a{sl};")
         for rn in sorted(vs_outputs.keys()):
             lines.append(f"    float4 o{rn} = float4(0.0f);")
     else:
@@ -459,7 +463,12 @@ def translate_shader(blob: bytes, is_ps: bool, fn_name: str):
             lines.append("    out.depth = oDepth;")
         lines.append("    return out;")
     lines.append("}\n")
-    return "\n".join(lines)
+    cube_mask = 0
+    if is_ps:
+        for srn, tt in samplers.items():
+            if tt == 3 and srn < 16:
+                cube_mask |= (1 << srn)
+    return "\n".join(lines), cube_mask
 
 def main():
     vso_files = sorted(glob.glob(os.path.join(SHADER_DIR, "*.vso")))
@@ -565,10 +574,128 @@ fragment BayoPSOut bayo_ff_ps(
     return out;
 }
 
+// Hardware-accelerated StretchRect blit shaders (supports arbitrary scale, rects, and pixel formats)
+struct BayoBlitOut {
+    float4 pos [[position]];
+    float2 uv;
+};
+
+vertex BayoBlitOut bayo_blit_vs(uint vid [[vertex_id]], constant float4 &uv_rect [[buffer(0)]]) {
+    const float2 pos[4] = { float2(-1, 1), float2(1, 1), float2(-1, -1), float2(1, -1) };
+    const float2 uv[4]  = { float2(uv_rect.x, uv_rect.y), float2(uv_rect.z, uv_rect.y),
+                            float2(uv_rect.x, uv_rect.w), float2(uv_rect.z, uv_rect.w) };
+    BayoBlitOut o;
+    o.pos = float4(pos[vid], 0.0f, 1.0f);
+    o.uv  = uv[vid];
+    return o;
+}
+
+fragment float4 bayo_blit_ps(BayoBlitOut in [[stage_in]],
+                             texture2d<float> src_tex [[texture(0)]],
+                             sampler src_samp [[sampler(0)]]) {
+    return src_tex.sample(src_samp, in.uv);
+}
+
+static inline float4 bayo_mul_mat(float4 v, constant float4 *m) {
+    return float4(dot(v, m[0]), dot(v, m[1]), dot(v, m[2]), dot(v, m[3]));
+}
+
+// HwShaderPF.fx (flat polygon / full-screen fade & tint overlay: c54=ViewProj, c58=World, c62=MatrialColor)
+vertex BayoVSOut fx_pf_vs(BayoVSIn in [[stage_in]], constant BayoVSConsts &u [[buffer(15)]]) {
+    BayoVSOut out = {};
+    float4 wp = bayo_mul_mat(in.a0, &u.c[58]);
+    out.pos   = bayo_mul_mat(wp, &u.c[54]);
+    return out;
+}
+
+fragment BayoPSOut fx_pf_ps(BayoVSOut in [[stage_in]], constant BayoPSConsts &u [[buffer(15)]]) {
+    BayoPSOut out = {};
+    out.c0 = u.c[62];
+    return out;
+}
+
+// HwShaderPFV.fx (flat polygon with barycentric wireframe outline: c54=ViewProj, c58=World, c62=MatrialColor, c63=OutLineColor)
+vertex BayoVSOut fx_pfv_vs(BayoVSIn in [[stage_in]], constant BayoVSConsts &u [[buffer(15)]]) {
+    BayoVSOut out = {};
+    float4 tp = float4(in.a0.xyz, 1.0f);
+    float4 wp = bayo_mul_mat(tp, &u.c[58]);
+    out.pos   = bayo_mul_mat(wp, &u.c[54]);
+    out.v1    = out.pos;
+    if (in.a0.w > 1.5f)      out.v0 = float4(0.0f, 0.0f, 1.0f, 1.0f);
+    else if (in.a0.w > 0.5f) out.v0 = float4(0.0f, 1.0f, 0.0f, 1.0f);
+    else                     out.v0 = float4(1.0f, 0.0f, 0.0f, 1.0f);
+    return out;
+}
+
+fragment BayoPSOut fx_pfv_ps(BayoVSOut in [[stage_in]], constant BayoPSConsts &u [[buffer(15)]]) {
+    BayoPSOut out = {};
+    float a = in.v0.r + in.v0.g;
+    float b = in.v0.g + in.v0.b;
+    float c = in.v0.b + in.v0.r;
+    float v_max = max(max(a, b), c);
+    float o_line = (v_max > u.c[63].a) ? 0.0f : 1.0f;
+    float2 v1 = dfdx(in.v0.xy);
+    float2 v2 = dfdy(in.v0.xy);
+    float cull = (v1.x * v2.y - v2.x * v1.y > 0.0f) ? 0.0f : -1.0f;
+    if (o_line * cull < 0.0f) discard_fragment();
+    out.c0 = (o_line == 0.0f) ? float4(u.c[63].rgb, 1.0f) : float4(u.c[62].rgb, 1.0f);
+    return out;
+}
+
+// HwShaderPFT.fx (textured flat polygon: c54=ViewProj, c58=World, c62=MatrialColor, s0=g_Sampler0)
+vertex BayoVSOut fx_pft_vs(BayoVSIn in [[stage_in]], constant BayoVSConsts &u [[buffer(15)]]) {
+    BayoVSOut out = {};
+    float4 wp = bayo_mul_mat(in.a0, &u.c[58]);
+    out.pos   = bayo_mul_mat(wp, &u.c[54]);
+    out.v0    = in.a9;
+    return out;
+}
+
+fragment BayoPSOut fx_pft_ps(
+    BayoVSOut in [[stage_in]],
+    constant BayoPSConsts &u [[buffer(15)]],
+    texture2d<float> tex_0 [[texture(0)]],
+    sampler samp_0 [[sampler(0)]]
+) {
+    BayoPSOut out = {};
+    out.c0 = tex_0.sample(samp_0, in.v0.xy) * u.c[62];
+    return out;
+}
+
+// HwShaderCharacter.fx (textured glyph/font quad: c54=ViewProj, c58=World, c62=MatrialColor, c63=UVPos)
+vertex BayoVSOut fx_char_vs(BayoVSIn in [[stage_in]], constant BayoVSConsts &u [[buffer(15)]]) {
+    BayoVSOut out = {};
+    float4 wp = bayo_mul_mat(in.a0, &u.c[58]);
+    out.pos   = bayo_mul_mat(wp, &u.c[54]);
+    out.v0    = float4(u.c[63].x + u.c[63].z * in.a0.x, u.c[63].y + u.c[63].w * in.a0.y, 0.0f, 1.0f);
+    return out;
+}
+
+fragment BayoPSOut fx_char_ps(
+    BayoVSOut in [[stage_in]],
+    constant BayoPSConsts &u [[buffer(15)]],
+    texture2d<float> tex_0 [[texture(0)]],
+    sampler samp_0 [[sampler(0)]]
+) {
+    BayoPSOut out = {};
+    out.c0 = tex_0.sample(samp_0, in.v0.xy) * u.c[62];
+    return out;
+}
+
 """
     msl_parts = [header]
-    index_entries = []
-    seen_hashes = set()
+    index_entries = [
+        # Bayonetta's 4 runtime-compiled .fx HLSL shaders (matched via BYFX tag hash)
+        (0x706a30d496c27440, 0, "fx_pf_vs",   "HwShaderPF.fx:VS", 0),
+        (0x707e38d496d32ae2, 1, "fx_pf_ps",   "HwShaderPF.fx:PS", 0),
+        (0x56a78a2288b900ae, 0, "fx_pfv_vs",  "HwShaderPFV.fx:VS", 0),
+        (0x56aed22288bf99b4, 1, "fx_pfv_ps",  "HwShaderPFV.fx:PS", 0),
+        (0xa30eb2ed91687429, 0, "fx_pft_vs",  "HwShaderPFT.fx:VS", 0),
+        (0xa32372ed917a6373, 1, "fx_pft_ps",  "HwShaderPFT.fx:PS", 0),
+        (0xf8daaff0ef47623c, 0, "fx_char_vs", "HwShaderCharacter.fx:VS", 0),
+        (0xf8d3e7f0ef41a2b6, 1, "fx_char_ps", "HwShaderCharacter.fx:PS", 0),
+    ]
+    seen_hashes = {e[0] for e in index_entries}
 
     for path in vso_files:
         with open(path, "rb") as f:
@@ -578,8 +705,9 @@ fragment BayoPSOut bayo_ff_ps(
             continue
         seen_hashes.add(h)
         fn = f"vs_{h:016x}"
-        msl_parts.append(f"// {os.path.basename(path)}\n" + translate_shader(blob, False, fn))
-        index_entries.append((h, 0, fn, os.path.basename(path)))
+        src, cmask = translate_shader(blob, False, fn)
+        msl_parts.append(f"// {os.path.basename(path)}\n" + src)
+        index_entries.append((h, 0, fn, os.path.basename(path), cmask))
 
     for path in pso_files:
         with open(path, "rb") as f:
@@ -589,27 +717,30 @@ fragment BayoPSOut bayo_ff_ps(
             continue
         seen_hashes.add(h)
         fn = f"ps_{h:016x}"
-        msl_parts.append(f"// {os.path.basename(path)}\n" + translate_shader(blob, True, fn))
-        index_entries.append((h, 1, fn, os.path.basename(path)))
+        src, cmask = translate_shader(blob, True, fn)
+        msl_parts.append(f"// {os.path.basename(path)}\n" + src)
+        index_entries.append((h, 1, fn, os.path.basename(path), cmask))
 
     with open(OUT_METAL, "w") as f:
         f.write("\n".join(msl_parts))
 
     with open(OUT_INDEX, "w") as f:
         f.write("/* Auto-generated Bayonetta AOT Metal shader index */\n")
-        f.write("typedef struct BayoShaderEntry { uint64_t hash; int is_ps; const char *fn_name; const char *orig_name; } BayoShaderEntry;\n")
+        f.write("typedef struct BayoShaderEntry { uint64_t hash; int is_ps; const char *fn_name; const char *orig_name; uint16_t cube_mask; } BayoShaderEntry;\n")
         f.write("static const BayoShaderEntry g_bayo_aot_shaders[] = {\n")
-        for h, is_ps, fn, orig in index_entries:
-            f.write(f'    {{ 0x{h:016x}ull, {is_ps}, "{fn}", "{orig}" }},\n')
+        for h, is_ps, fn, orig, cmask in index_entries:
+            f.write(f'    {{ 0x{h:016x}ull, {is_ps}, "{fn}", "{orig}", 0x{cmask:04x}u }},\n')
         f.write("};\n")
         f.write(f"static const int g_bayo_aot_shader_count = {len(index_entries)};\n")
 
-    print(f"Generated {OUT_METAL} with {len(index_entries)} unique shaders ({len(vso_files)} .vso, {len(pso_files)} .pso)")
-    print("Compiling MSL -> AIR -> native Apple Silicon metallib via xcrun metal...")
-    subprocess.check_call(["xcrun", "-sdk", "macosx", "metal", "-O2", "-c", OUT_METAL, "-o", OUT_AIR])
-    subprocess.check_call(["xcrun", "-sdk", "macosx", "metallib", OUT_AIR, "-o", OUT_LIB])
-    sz = os.path.getsize(OUT_LIB)
-    print(f"SUCCESS! Compiled {OUT_LIB} ({sz:,} bytes) — ZERO errors across ALL Bayonetta shaders!")
+    print(f"Generated {OUT_METAL} with {len(index_entries)} unique shaders ({len(vso_files)} .vso, {len(pso_files)} .pso + 4 .fx)")
+    if subprocess.call(["xcrun", "-sdk", "macosx", "metal", "--version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0:
+        subprocess.check_call(["xcrun", "-sdk", "macosx", "metal", "-O2", "-c", OUT_METAL, "-o", OUT_AIR])
+        subprocess.check_call(["xcrun", "-sdk", "macosx", "metallib", OUT_AIR, "-o", OUT_LIB])
+        sz = os.path.getsize(OUT_LIB)
+        print(f"SUCCESS! Compiled {OUT_LIB} ({sz:,} bytes)")
+    else:
+        print("Metal CLI toolchain not installed; shaders will compile in-process via Apple Metal framework.")
 
 if __name__ == "__main__":
     main()
