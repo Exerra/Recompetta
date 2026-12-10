@@ -11,11 +11,12 @@ import struct
 import subprocess
 import sys
 
-SHADER_DIR = "/Users/savics/Desktop/Code/ReverseEng/BayonettaMac/build/shaders_dxbc"
-OUT_METAL  = "/Users/savics/Desktop/Code/ReverseEng/BayonettaMac/build/bayonetta_shaders.metal"
-OUT_AIR    = "/Users/savics/Desktop/Code/ReverseEng/BayonettaMac/build/bayonetta_shaders.air"
-OUT_LIB    = "/Users/savics/Desktop/Code/ReverseEng/BayonettaMac/build/bayonetta_shaders.metallib"
-OUT_INDEX  = "/Users/savics/Desktop/Code/ReverseEng/BayonettaMac/build/bayonetta_shaders_index.h"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SHADER_DIR = os.path.join(ROOT, "build", "shaders_dxbc")
+OUT_METAL  = os.path.join(ROOT, "build", "bayonetta_shaders.metal")
+OUT_AIR    = os.path.join(ROOT, "build", "bayonetta_shaders.air")
+OUT_LIB    = os.path.join(ROOT, "build", "bayonetta_shaders.metallib")
+OUT_INDEX  = os.path.join(ROOT, "build", "bayonetta_shaders_index.h")
 
 def fnv1a_64(data: bytes) -> int:
     h = 0xcbf29ce484222325

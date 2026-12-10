@@ -8,8 +8,9 @@ import collections
 import os
 import struct
 
-GAME_DATA = "/Users/savics/Desktop/Code/ReverseEng/BayonettaMac/GameFile/data"
-SHADER_OUT = "/Users/savics/Desktop/Code/ReverseEng/BayonettaMac/build/shaders_dxbc"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+GAME_DATA = os.path.join(ROOT, "GameFile", "data")
+SHADER_OUT = os.path.join(ROOT, "build", "shaders_dxbc")
 
 def parse_utf_table(buf, offset):
     table_size = struct.unpack_from(">I", buf, offset + 4)[0]
