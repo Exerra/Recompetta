@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
+#include <pthread.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include "bayo_rt.h"
@@ -11,6 +13,22 @@
 extern void bayo_set_icon_style_override(int mode);
 extern void bayo_set_start_windowed(bool windowed);
 extern "C" void bayo_icons_set_log_hashes(bool enabled);
+
+/* stderr mirroring: every log line is written to the terminal (if any) and to
+ * ~/Library/Application Support/Bayonetta/bayo.log so crashes leave a trace. */
+static int g_orig_stderr = -1;
+static int g_log_fd = -1;
+static void *bayo_log_tee(void *arg) {
+    int rfd = (int)(intptr_t)arg;
+    char buf[4096];
+    for (;;) {
+        ssize_t n = read(rfd, buf, sizeof(buf));
+        if (n <= 0) break;
+        if (g_orig_stderr >= 0) { ssize_t w = write(g_orig_stderr, buf, (size_t)n); (void)w; }
+        if (g_log_fd >= 0)      { ssize_t w = write(g_log_fd, buf, (size_t)n);      (void)w; }
+    }
+    return NULL;
+}
 
 int main(int argc, char **argv) {
     @autoreleasepool {
@@ -56,14 +74,22 @@ int main(int argc, char **argv) {
             }
         }
 
-        /* Launched from Finder there is no terminal: when stderr is /dev/null,
-         * append diagnostics to a log file so crashes are not lost. */
+        /* Always mirror stderr into a log file (in addition to the terminal):
+         * Finder launches have no terminal at all, and a crash's last lines are
+         * exactly what we need for debugging. */
         {
-            struct stat sst;
-            if (fstat(fileno(stderr), &sst) == 0 && S_ISCHR(sst.st_mode) && sst.st_rdev == makedev(3, 3)) {
-                char logp[1200];
-                snprintf(logp, sizeof(logp), "%s/bayo.log", g_save_dir);
-                if (freopen(logp, "a", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
+            int pfd[2];
+            char logp[1200];
+            snprintf(logp, sizeof(logp), "%s/bayo.log", g_save_dir);
+            g_log_fd = open(logp, O_WRONLY | O_CREAT | O_APPEND, 0644);
+            if (g_log_fd >= 0 && pipe(pfd) == 0) {
+                g_orig_stderr = dup(2);
+                dup2(pfd[1], 2);
+                close(pfd[1]);
+                pthread_t tee;
+                if (pthread_create(&tee, NULL, bayo_log_tee, (void *)(intptr_t)pfd[0]) == 0)
+                    pthread_detach(tee);
+                else close(pfd[0]);
             }
         }
 
