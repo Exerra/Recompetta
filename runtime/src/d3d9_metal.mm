@@ -207,6 +207,11 @@ struct D3D9Shader {
     id<MTLFunction> fn;
     const char *debug_name;
     std::vector<u32> bytecode;
+    struct DefC { u16 reg; float v[4]; };
+    struct DefI { u16 reg; int v[4]; };
+    std::vector<DefC> def_c;
+    std::vector<DefI> def_i;
+    std::vector<std::pair<u16, u32>> def_b;
 };
 
 struct D3D9Texture;
@@ -932,6 +937,18 @@ static void dev_bind_draw_state(D3D9Device *d, u32 num_streams_used) {
     /* Dummy constant buffer at index 14 for any missing D3D9 vertex attributes */
     [d->cur_enc setVertexBuffer:d->dummy_attr_buf offset:0 atIndex:14];
 
+    /* Shader DEF constants override application-set registers (D3D9 semantics) */
+    if (d->cur_vs) {
+        for (auto &dc : d->cur_vs->def_c) if (dc.reg < 256) memcpy(d->vs_consts.c[dc.reg], dc.v, 16);
+        for (auto &di : d->cur_vs->def_i) if (di.reg < 16) memcpy(d->vs_consts.ci[di.reg], di.v, 16);
+        for (auto &db : d->cur_vs->def_b) if (db.first < 16) d->vs_consts.cb[db.first] = (int)db.second;
+    }
+    if (d->cur_ps) {
+        for (auto &dc : d->cur_ps->def_c) if (dc.reg < 224) memcpy(d->ps_consts.c[dc.reg], dc.v, 16);
+        for (auto &di : d->cur_ps->def_i) if (di.reg < 16) memcpy(d->ps_consts.ci[di.reg], di.v, 16);
+        for (auto &db : d->cur_ps->def_b) if (db.first < 16) d->ps_consts.cb[db.first] = (int)db.second;
+    }
+
     /* Bind constant buffers (populate fixed-function metadata when cur_vs/cur_ps is NULL) */
     if (!d->cur_vs || !d->cur_ps) {
         D3D9VertDecl *active_vd = d->cur_vdecl ? d->cur_vdecl : (d->cur_fvf ? &d->fvf_vdecl : NULL);
@@ -1400,6 +1417,9 @@ static D3D9Texture *create_texture_obj(D3D9Device *d, u32 w, u32 h, u32 levels, 
 
 extern "C" void bayo_d3d9_set_shader_const_f(bool is_ps, u32 reg, const float *data, u32 vec4_count) {
     if (!g_dev || !data) return;
+    if (!is_ps && reg < 40 && vec4_count && trace_this_frame(g_dev))
+        fprintf(stderr, "    [setc-ctab] reg=%u cnt=%u v0=(%.4f %.4f %.4f %.4f)\n", reg, vec4_count,
+                data[0], data[1], data[2], data[3]);
     if (is_ps) {
         if (reg < 224) {
             if (reg + vec4_count > 224) vec4_count = 224 - reg;
@@ -2062,6 +2082,29 @@ static D3D9Shader *create_shader_obj(D3D9Device *d, u32 bc_va, bool is_ps) {
         const u32 *words = (const u32 *)gptr(bc_va);
         size_t len = dx9_shader_bytecode_len(words);
         sh->bytecode.assign(words, words + (len / 4));
+        /* Collect DEF/DEFI/DEFB constants: D3D9 bakes them into the shader and
+         * they override whatever the application later writes to those
+         * registers (many effect shaders put their particle tables here). */
+        {
+            const u32 *w = sh->bytecode.data();
+            size_t n = sh->bytecode.size(), i = 1;
+            while (i < n) {
+                u32 tok = w[i], op = tok & 0xFFFFu;
+                if (op == 0xFFFFu) break;
+                if (op == 0xFFFEu) { i += 1 + ((tok >> 16) & 0x7FFFu); continue; }
+                u32 ilen = (tok >> 24) & 0xFu;
+                if (op == 81 && ilen >= 5 && ((w[i+1] >> 28) & 7) == 2) {
+                    D3D9Shader::DefC dc; dc.reg = (u16)(w[i+1] & 0x7FF);
+                    memcpy(dc.v, &w[i+2], 16); sh->def_c.push_back(dc);
+                } else if (op == 48 && ilen >= 5 && ((w[i+1] >> 28) & 7) == 7) {
+                    D3D9Shader::DefI di; di.reg = (u16)(w[i+1] & 0x7FF);
+                    memcpy(di.v, &w[i+2], 16); sh->def_i.push_back(di);
+                } else if (op == 47 && ilen >= 2) {
+                    sh->def_b.push_back({ (u16)(w[i+1] & 0x7FF), w[i+2] });
+                }
+                i += 1 + ilen;
+            }
+        }
         /* Check for our BYFX comment tag from D3DXCompileShader */
         if (sh->bytecode.size() >= 6 && words[1] == 0x0003FFFEu && words[2] == 0x58465942u) {
             sh->hash = ((uint64_t)words[4] << 32) | (uint64_t)words[3];
@@ -2122,6 +2165,10 @@ static void dev_SetPixelShader(XCtx *c, void *u) {
 static void dev_SetVertexShaderConstantF(XCtx *c, void *u) {
     D3D9Device *d = (D3D9Device *)u;
     u32 reg = g_arg(c, 1), src = g_arg(c, 2), cnt = g_arg(c, 3);
+    if (trace_this_frame(d) && src && reg < 40)
+        fprintf(stderr, "    [setc] reg=%u cnt=%u v0=(%.4f %.4f %.4f %.4f) v1=(%.4f %.4f %.4f %.4f)\n", reg, cnt,
+                MF32(src), MF32(src + 4), MF32(src + 8), MF32(src + 12),
+                MF32(src + 16), MF32(src + 20), MF32(src + 24), MF32(src + 28));
     if (src && reg < 256) {
         if (reg + cnt > 256) cnt = 256 - reg;
         memcpy(d->vs_consts.c[reg], gptr(src), cnt * 16);
