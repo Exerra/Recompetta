@@ -122,6 +122,7 @@ open Bayonetta.app
 | `BAYO_STRETCH=1` | Stretch the 16:9 image to the whole backbuffer instead of letterboxing |
 | `BAYO_WINDOWED=1` | Same as `--windowed` |
 | `BAYO_GOD_MODE=1` | Start with god mode enabled (toggle in game with `F10`) |
+| `BAYO_HIT_KILL=1` | Start with one-hit kills enabled (toggle in game with `F6`) |
 | `BAYO_SCREENSHOT=path` | Save a screenshot of the next frame |
 | `BAYO_TRACE_FRAME=N` | Verbose D3D9 draw-call trace for one frame |
 
@@ -133,6 +134,8 @@ open Bayonetta.app
 | `F8` | Cycle controller icon style (Auto → PS5 → Xbox) |
 | `F9` | Dump one frame of D3D9 diagnostics + screenshot (to `/tmp`) |
 | `F10` | Toggle god mode (infinite health) |
+| `F6` | Toggle one-hit kills |
+| `F7` | Cycle which effect shader is hidden (graphics debugging) |
 
 ## 8. Saves
 

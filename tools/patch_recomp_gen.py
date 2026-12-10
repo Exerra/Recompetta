@@ -223,6 +223,34 @@ def patch_god_mode():
     return True
 
 
+def patch_hit_kill():
+    """Trainer HitKill.lua: patch 004572b2 from `mov [esi+0x6B8], eax` to
+    `mov edi, [esi+0x6B8]` (enemy HP is no longer written, old HP goes to edi)."""
+    path = ROOT / "recomp/gen/src/page_0045.c"
+    src = path.read_text()
+    if "hit kill" in src:
+        return False
+    if "bayo_hit_kill" not in src:
+        src = src.replace('#include "xrc.h"\n', '#include "xrc.h"\nextern int bayo_hit_kill(void);\n', 1)
+    anchor = """\
+    /* 004572b2 mov mov.d [esi + 0x6b8], eax */
+    { XEA_T _ea = (XEA_T)(r_esi) + 0x6b8u;
+    MX32(_ea) = (r_eax);
+    }
+"""
+    patch = """\
+    /* 004572b2 mov mov.d [esi + 0x6b8], eax (hit kill: load old HP into edi) */
+    { XEA_T _ea = (XEA_T)(r_esi) + 0x6b8u;
+    if (bayo_hit_kill()) r_edi = (MX32(_ea)); else MX32(_ea) = (r_eax);
+    }
+"""
+    if anchor not in src:
+        raise SystemExit("hit kill anchor not found")
+    path.write_text(src.replace(anchor, patch, 1))
+    print("patched %s (hit kill)" % path)
+    return True
+
+
 def main():
     if not PATH.exists():
         print("%s not found - generate the recomp output first" % PATH, file=sys.stderr)
@@ -241,6 +269,7 @@ def main():
     else:
         print("already patched")
     patch_god_mode()
+    patch_hit_kill()
     return 0
 
 

@@ -744,9 +744,43 @@ static bool trace_this_frame(D3D9Device *d) {
     return tf >= 0 && (int)d->frame_count == tf;
 }
 
+/* --- Effect isolation for debugging -------------------------------------
+ * F7 cycles through every effect vertex shader seen so far and hides its
+ * draws, so a visual glitch can be attributed to one shader by elimination. */
+static std::mutex g_esp_mtx;
+static std::vector<std::string> g_esp_names;
+static std::string g_hide_name;
+
+static void register_esp_shader(D3D9Device *d) {
+    if (!d->cur_vs || !d->cur_vs->debug_name || strncmp(d->cur_vs->debug_name, "esp", 3) != 0) return;
+    std::lock_guard<std::mutex> lk(g_esp_mtx);
+    for (auto &s : g_esp_names) if (s == d->cur_vs->debug_name) return;
+    g_esp_names.push_back(d->cur_vs->debug_name);
+    fprintf(stderr, "[hide] effect shader registered: %s\n", d->cur_vs->debug_name);
+}
+
+extern "C" void bayo_d3d9_cycle_hide_shader(void) {
+    std::lock_guard<std::mutex> lk(g_esp_mtx);
+    if (g_esp_names.empty()) { fprintf(stderr, "[hide] no effect shaders seen yet\n"); return; }
+    static int idx = -1;
+    idx = (idx + 1) % (int)g_esp_names.size();
+    g_hide_name = g_esp_names[idx];
+    fprintf(stderr, "[hide] hiding effect shader: %s\n", g_hide_name.c_str());
+}
+
+extern "C" const char *bayo_d3d9_hidden_shader(void) {
+    return g_hide_name.empty() ? "" : g_hide_name.c_str();
+}
+
+static bool draw_hidden(D3D9Device *d) {
+    if (g_hide_name.empty() || !d->cur_vs || !d->cur_vs->debug_name) return false;
+    return g_hide_name == d->cur_vs->debug_name;
+}
+
 static void dump_texture_raw(D3D9Device *d, id<MTLTexture> tex, const char *path);
 
 static void dev_bind_draw_state(D3D9Device *d, u32 num_streams_used) {
+    register_esp_shader(d);
     if (trace_this_frame(d)) {
         const char *vs_nm = d->cur_vs && d->cur_vs->debug_name ? d->cur_vs->debug_name : "FALLBACK";
         const char *ps_nm = d->cur_ps && d->cur_ps->debug_name ? d->cur_ps->debug_name : "FALLBACK";
@@ -2175,6 +2209,7 @@ static void dev_DrawPrimitive(XCtx *c, void *u) {
         fprintf(stderr, "    [DP] pt=%u start=%u pcnt=%u stride0=%u\n", pt, start, pcnt, d->cur_vb_stride[0]);
     }
     dev_bind_draw_state(d, 4);
+    if (draw_hidden(d)) { ret_stdcall(c, 0, 16); return; }
     if (d->cur_enc) {
         if (pt == 6 /* D3DPT_TRIANGLEFAN */) {
             std::vector<u32> idx(pcnt * 3u);
@@ -2208,6 +2243,7 @@ static void dev_DrawIndexedPrimitive(XCtx *c, void *u) {
         fprintf(stderr, "    [DIP] pt=%u base=%d start=%u pcnt=%u stride0=%u\n", pt, base_vtx, start_idx, pcnt, d->cur_vb_stride[0]);
     }
     dev_bind_draw_state(d, 4);
+    if (draw_hidden(d)) { ret_stdcall(c, 0, 28); return; }
     if (d->cur_enc) {
         d->cur_ib->ever_drawn = true;
         bool is32 = (d->cur_ib->fmt == 102 /* D3DFMT_INDEX32 */);
@@ -2264,6 +2300,7 @@ static void dev_DrawPrimitiveUP(XCtx *c, void *u) {
     d->cur_vb_stride[0] = stride;
     dump_draw_geometry(d, pt, 0, 0, pcnt, false, (const u8 *)gptr(data_va), NULL, false, stride);
     dev_bind_draw_state(d, 0);
+    if (draw_hidden(d)) { d->cur_vb_stride[0] = saved_stride; ret_stdcall(c, 0, 20); return; }
     if (d->cur_enc) {
         u32 vcnt = 0;
         MTLPrimitiveType mpt = (pt == 6) ? MTLPrimitiveTypeTriangle : d3d9_prim_to_mtl(pt, pcnt, &vcnt);
@@ -2302,6 +2339,7 @@ static void dev_DrawIndexedPrimitiveUP(XCtx *c, void *u) {
     d->cur_vb_stride[0] = stride;
     dump_draw_geometry(d, pt, (s32)min_vtx, 0, pcnt, true, (const u8 *)gptr(vtx_va), (const u8 *)gptr(idx_va), idx_fmt == 102, stride);
     dev_bind_draw_state(d, 0);
+    if (draw_hidden(d)) { d->cur_vb_stride[0] = saved_stride; ret_stdcall(c, 0, 36); return; }
     if (d->cur_enc) {
         u32 vbytes = (min_vtx + num_vtx) * stride;
         if (vbytes <= 4096) {
