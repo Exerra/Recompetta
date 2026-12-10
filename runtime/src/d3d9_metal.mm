@@ -792,6 +792,19 @@ static bool force_white(D3D9Device *d) {
     return g_hide_name == d->cur_vs->debug_name;
 }
 
+/* F4: force c24..27 to a plain [0,1]->NDC transform for the selected shader,
+ * to test whether its clip matrix is the source of stretched geometry. */
+static int g_force_ndc = 0;
+extern "C" void bayo_d3d9_toggle_force_ndc(void) {
+    g_force_ndc = !g_force_ndc;
+    fprintf(stderr, "[hide] force NDC matrix %s\n", g_force_ndc ? "ON" : "OFF");
+}
+extern "C" int bayo_d3d9_force_ndc(void) { return g_force_ndc; }
+static bool force_ndc(D3D9Device *d) {
+    if (!g_force_ndc || g_hide_name.empty() || !d->cur_vs || !d->cur_vs->debug_name) return false;
+    return g_hide_name == d->cur_vs->debug_name;
+}
+
 static void dump_texture_raw(D3D9Device *d, id<MTLTexture> tex, const char *path);
 
 static void dev_bind_draw_state(D3D9Device *d, u32 num_streams_used) {
@@ -926,6 +939,15 @@ static void dev_bind_draw_state(D3D9Device *d, u32 num_streams_used) {
             vc.c[255][1] = lw > 0 ? 2.0f / lw : 0.0f;
             vc.c[255][2] = lh > 0 ? 2.0f / lh : 0.0f;
             vc.c[255][3] = 0.0f;
+            [d->cur_enc setVertexBytes:&vc length:sizeof(vc) atIndex:15];
+        } else if (force_ndc(d)) {
+            /* Debug: treat the shader output as [0,1] screen space by forcing
+             * c24..27 to a plain NDC transform for this draw only. */
+            BayoVSConsts vc = d->vs_consts;
+            vc.c[24][0]=2.0f; vc.c[24][1]=0.0f; vc.c[24][2]=0.0f; vc.c[24][3]=-1.0f;
+            vc.c[25][0]=0.0f; vc.c[25][1]=-2.0f; vc.c[25][2]=0.0f; vc.c[25][3]=1.0f;
+            vc.c[26][0]=0.0f; vc.c[26][1]=0.0f; vc.c[26][2]=0.0f; vc.c[26][3]=0.0f;
+            vc.c[27][0]=0.0f; vc.c[27][1]=0.0f; vc.c[27][2]=0.0f; vc.c[27][3]=1.0f;
             [d->cur_enc setVertexBytes:&vc length:sizeof(vc) atIndex:15];
         } else {
             [d->cur_enc setVertexBytes:&d->vs_consts length:sizeof(d->vs_consts) atIndex:15];
