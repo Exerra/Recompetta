@@ -773,10 +773,11 @@ extern "C" const char *bayo_d3d9_hidden_shader(void) {
 }
 
 static int g_force_white = 0;
+static int g_force_ndc = 0;
 
 static bool draw_hidden(D3D9Device *d) {
     if (g_hide_name.empty() || !d->cur_vs || !d->cur_vs->debug_name) return false;
-    if (g_force_white) return false;   /* white mode draws it instead of hiding */
+    if (g_force_white || g_force_ndc) return false;   /* debug modes draw it instead of hiding */
     return g_hide_name == d->cur_vs->debug_name;
 }
 
@@ -794,7 +795,6 @@ static bool force_white(D3D9Device *d) {
 
 /* F4: force c24..27 to a plain [0,1]->NDC transform for the selected shader,
  * to test whether its clip matrix is the source of stretched geometry. */
-static int g_force_ndc = 0;
 extern "C" void bayo_d3d9_toggle_force_ndc(void) {
     g_force_ndc = !g_force_ndc;
     fprintf(stderr, "[hide] force NDC matrix %s\n", g_force_ndc ? "ON" : "OFF");
