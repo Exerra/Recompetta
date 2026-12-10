@@ -21,6 +21,13 @@ static u32           g_xinput_packet = 1;
 static u8            g_di_keys[256];
 static float         g_mouse_dx = 0, g_mouse_dy = 0, g_mouse_wheel = 0;
 static u8            g_mouse_btns[4];
+static volatile int  g_god_mode = -1;   /* -1 = not initialised (env/default) */
+
+/* Read by the recompiled game code (patched at xf_008ba080 / 0x8bcba7). */
+extern "C" int bayo_god_mode(void) {
+    if (g_god_mode < 0) g_god_mode = getenv("BAYO_GOD_MODE") ? 1 : 0;
+    return g_god_mode;
+}
 
 extern SDL_Window *g_sdl_window;
 extern volatile uint64_t g_bayo_frame_count;
@@ -37,7 +44,8 @@ void bayo_update_window_title(void) {
     const char *mode_s = (g_icon_override == ICON_STYLE_AUTO) ? "Auto" : (g_icon_override == ICON_STYLE_PS5 ? "PS5" : "Xbox");
     const char *icon_s = (active == ICON_STYLE_PS5) ? "PS5 DualSense" : "Xbox";
     char title[192];
-    snprintf(title, sizeof(title), "Bayonetta (Apple Silicon Metal) — Icons: %s [%s | F8 to toggle]", icon_s, mode_s);
+    snprintf(title, sizeof(title), "Bayonetta (Apple Silicon Metal) — Icons: %s [%s | F8] | God: %s [F10]",
+             icon_s, mode_s, bayo_god_mode() ? "ON" : "OFF");
     SDL_SetWindowTitle(g_sdl_window, title);
 }
 
@@ -123,6 +131,12 @@ void bayo_input_process_sdl_event(const SDL_Event *ev) {
             /* F9 dumps one full frame of D3D9 draw calls + screenshot for live debugging */
             if (ev->key.scancode == SDL_SCANCODE_F9 && !ev->key.repeat) {
                 bayo_d3d9_request_frame_dump();
+            }
+            /* F10 toggles god mode (infinite health) */
+            if (ev->key.scancode == SDL_SCANCODE_F10 && !ev->key.repeat) {
+                g_god_mode = (bayo_god_mode() == 0) ? 1 : 0;
+                fprintf(stderr, "[cheat] God mode %s\n", g_god_mode ? "ON" : "OFF");
+                bayo_update_window_title();
             }
             u8 dik = sdl_scancode_to_dik(ev->key.scancode);
             if (dik) g_di_keys[dik] = 0x80;

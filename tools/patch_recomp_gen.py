@@ -179,6 +179,50 @@ def patch_thunks(src):
     return src.replace(old, new, 1)
 
 
+def patch_god_mode():
+    """Wire F10 god mode into the two spots the Windows trainer patches.
+
+    Trainer GodMode.lua: 008bcba7 -> 0xEB (always take the branch) and
+    008ba080 -> 0xC3 (return immediately). Both are mirrored here by asking
+    the runtime's bayo_god_mode() flag.
+    """
+    path = ROOT / "recomp/gen/src/page_008b.c"
+    src = path.read_text()
+    if "god mode" in src:
+        return False
+    if '#include "xrc.h"\n' in src and "bayo_god_mode" not in src:
+        src = src.replace('#include "xrc.h"\n', '#include "xrc.h"\nextern int bayo_god_mode(void);\n', 1)
+
+    entry_anchor = """\
+    XRC_FN_ENTER(0x8ba080u)
+    XRC_XENTRY
+"""
+    entry_patch = """\
+    XRC_FN_ENTER(0x8ba080u)
+    XRC_XENTRY
+    /* god mode: the trainer patches 008ba080 with C3 (ret) */
+    if (bayo_god_mode()) { c->eip = M32(c->esp); c->esp += 4; return; }
+"""
+    if entry_anchor not in src:
+        raise SystemExit("god mode entry anchor not found")
+    src = src.replace(entry_anchor, entry_patch, 1)
+
+    jne_anchor = """\
+    /* 008bcba7 jne jne -0x53 */
+    if (((u32)cc_r != 0)) goto L_008bcb56;
+"""
+    jne_patch = """\
+    /* 008bcba7 jne jne -0x53 (god mode forces the jump, like the 0xEB patch) */
+    if (bayo_god_mode() || ((u32)cc_r != 0)) goto L_008bcb56;
+"""
+    if jne_anchor not in src:
+        raise SystemExit("god mode jne anchor not found")
+    src = src.replace(jne_anchor, jne_patch, 1)
+    path.write_text(src)
+    print("patched %s (god mode)" % path)
+    return True
+
+
 def main():
     if not PATH.exists():
         print("%s not found - generate the recomp output first" % PATH, file=sys.stderr)
@@ -196,6 +240,7 @@ def main():
         print("patched %s" % PATH)
     else:
         print("already patched")
+    patch_god_mode()
     return 0
 
 

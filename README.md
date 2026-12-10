@@ -121,6 +121,7 @@ open Bayonetta.app
 | `BAYO_STEAM_ID` | SteamID64 (decimal or `0x…`) to use; defaults to the ID found in your saves |
 | `BAYO_STRETCH=1` | Stretch the 16:9 image to the whole backbuffer instead of letterboxing |
 | `BAYO_WINDOWED=1` | Same as `--windowed` |
+| `BAYO_GOD_MODE=1` | Start with god mode enabled (toggle in game with `F10`) |
 | `BAYO_SCREENSHOT=path` | Save a screenshot of the next frame |
 | `BAYO_TRACE_FRAME=N` | Verbose D3D9 draw-call trace for one frame |
 
@@ -131,6 +132,7 @@ open Bayonetta.app
 | `Alt+Enter`, `Cmd+Ctrl+F`, `F11` | Toggle fullscreen |
 | `F8` | Cycle controller icon style (Auto → PS5 → Xbox) |
 | `F9` | Dump one frame of D3D9 diagnostics + screenshot (to `/tmp`) |
+| `F10` | Toggle god mode (infinite health) |
 
 ## 8. Saves
 
