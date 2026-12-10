@@ -744,6 +744,8 @@ static bool trace_this_frame(D3D9Device *d) {
     return tf >= 0 && (int)d->frame_count == tf;
 }
 
+static void dump_texture_raw(D3D9Device *d, id<MTLTexture> tex, const char *path);
+
 static void dev_bind_draw_state(D3D9Device *d, u32 num_streams_used) {
     if (trace_this_frame(d)) {
         const char *vs_nm = d->cur_vs && d->cur_vs->debug_name ? d->cur_vs->debug_name : "FALLBACK";
@@ -757,6 +759,20 @@ static void dev_bind_draw_state(D3D9Device *d, u32 num_streams_used) {
                 d->vp_x, d->vp_y, d->vp_w, d->vp_h,
                 d->cur_tex[0], d->cur_tex[0] ? d->cur_tex[0]->w : 0, d->cur_tex[0] ? d->cur_tex[0]->h : 0,
                 d->cur_tex[0] ? d->cur_tex[0]->fmt : 0);
+        if (d->cur_tex[0] && d->cur_tex[0]->mtl) {
+            static std::unordered_map<u32, bool> dumped;
+            static uint64_t dumped_frame = UINT64_MAX;
+            if (dumped_frame != d->frame_count) { dumped.clear(); dumped_frame = d->frame_count; }
+            u32 gv = d->cur_tex[0]->guest_va;
+            if (!dumped.count(gv)) {
+                dumped[gv] = true;
+                [[NSFileManager defaultManager] createDirectoryAtPath:@"/tmp/bayo_f9_tex"
+                                          withIntermediateDirectories:YES attributes:nil error:nil];
+                char path[128];
+                snprintf(path, sizeof(path), "/tmp/bayo_f9_tex/%08x.raw", gv);
+                dump_texture_raw(d, d->cur_tex[0]->mtl, path);
+            }
+        }
     }
     dev_ensure_encoder(d);
     if (!d->cur_enc) return;
@@ -1496,6 +1512,49 @@ extern "C" u32 bayo_d3d9_create_texture_from_dds(u32 dev_va, const u8 *dds, u32 
 /* ============================================================================
  * IDirect3DDevice9Ex Methods (119 D3D9 + 15 Ex slots)
  * ============================================================================ */
+/* Debug helper: write a texture's mip0 as raw bytes + a text header so it can
+ * be inspected offline (works for compressed BC formats too). */
+static void dump_texture_raw(D3D9Device *d, id<MTLTexture> tex, const char *path) {
+    if (!tex || !path) return;
+    NSUInteger w = tex.width, h = tex.height;
+    id<MTLTexture> readable = tex;
+    if (tex.storageMode == MTLStorageModePrivate && d) {
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:tex.pixelFormat width:w height:h mipmapped:NO];
+        td.storageMode = MTLStorageModeShared;
+        id<MTLTexture> tmp = [d->dev newTextureWithDescriptor:td];
+        id<MTLCommandBuffer> cb = [d->queue commandBuffer];
+        id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+        [bl copyFromTexture:tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+                 sourceSize:MTLSizeMake(w, h, 1) toTexture:tmp destinationSlice:0 destinationLevel:0
+          destinationOrigin:MTLOriginMake(0,0,0)];
+        [bl endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+        readable = tmp;
+    }
+    NSUInteger bpr;
+    bool compressed = false;
+    switch (readable.pixelFormat) {
+        case MTLPixelFormatBC1_RGBA: case MTLPixelFormatBC1_RGBA_sRGB:
+        case MTLPixelFormatBC4_RUnorm: bpr = (w + 3) / 4 * 8; compressed = true; break;
+        case MTLPixelFormatBC2_RGBA: case MTLPixelFormatBC3_RGBA:
+        case MTLPixelFormatBC5_RGUnorm: case MTLPixelFormatBC7_RGBAUnorm:
+        case MTLPixelFormatBC2_RGBA_sRGB: case MTLPixelFormatBC3_RGBA_sRGB:
+        case MTLPixelFormatBC7_RGBAUnorm_sRGB: bpr = (w + 3) / 4 * 16; compressed = true; break;
+        case MTLPixelFormatBGRA8Unorm: case MTLPixelFormatBGRA8Unorm_sRGB:
+        case MTLPixelFormatRGBA8Unorm: case MTLPixelFormatRGBA8Unorm_sRGB: bpr = w * 4; break;
+        default: bpr = w * 4; break;
+    }
+    NSUInteger rows = compressed ? (h + 3) / 4 : h;
+    std::vector<u8> data(bpr * rows);
+    [readable getBytes:data.data() bytesPerRow:bpr fromRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0];
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    fprintf(f, "BAYOTEX %lu %lu %lu\n", (unsigned long)w, (unsigned long)h, (unsigned long)readable.pixelFormat);
+    fwrite(data.data(), 1, data.size(), f);
+    fclose(f);
+}
+
 static void save_texture_png(D3D9Device *d, id<MTLTexture> tex, const char *path) {
     if (!tex || !path) return;
     NSUInteger w = tex.width, h = tex.height;
