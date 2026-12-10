@@ -738,10 +738,21 @@ extern "C" void bayo_d3d9_request_frame_dump(void) {
 }
 
 static bool trace_this_frame(D3D9Device *d) {
-    static int tf = -2;
-    if (tf == -2) { const char *e = getenv("BAYO_TRACE_FRAME"); tf = e ? atoi(e) : -1; }
+    static u64 want[32];
+    static int nwant = -1;
+    if (nwant < 0) {
+        nwant = 0;
+        const char *e = getenv("BAYO_TRACE_FRAME");
+        if (e) {
+            char buf[256];
+            snprintf(buf, sizeof(buf), "%s", e);
+            for (char *tok = strtok(buf, ","); tok && nwant < 32; tok = strtok(NULL, ","))
+                want[nwant++] = (u64)strtoll(tok, NULL, 0);
+        }
+    }
     if (d->frame_count == g_dump_target_frame) return true;
-    return tf >= 0 && (int)d->frame_count == tf;
+    for (int i = 0; i < nwant; i++) if (want[i] == d->frame_count) return true;
+    return false;
 }
 
 /* --- Effect isolation for debugging -------------------------------------
@@ -2169,6 +2180,24 @@ static void dev_SetIndices(XCtx *c, void *u) {
 
 /* F9 diagnostics: for effect draws, log primitive info and decode a few
  * vertices (position / texcoord0 / vertex colour) from the bound buffers. */
+static float half_to_float(u16 h) {
+    u32 sign = (u32)(h >> 15) & 1u, exp = (u32)(h >> 10) & 0x1fu, man = (u32)h & 0x3ffu, f;
+    if (exp == 0) {
+        if (man == 0) f = sign << 31;
+        else {
+            int e = 127 - 15 + 1;
+            while (!(man & 0x400u)) { man <<= 1; e--; }
+            man &= 0x3ffu;
+            f = (sign << 31) | ((u32)e << 23) | (man << 13);
+        }
+    } else if (exp == 31) {
+        f = (sign << 31) | 0x7f800000u | (man << 13);
+    } else {
+        f = (sign << 31) | ((exp - 15u + 127u) << 23) | (man << 13);
+    }
+    float out; memcpy(&out, &f, 4); return out;
+}
+
 static void dump_draw_geometry(D3D9Device *d, u32 pt, s32 base_vtx, u32 start, u32 count,
                                bool indexed, const u8 *vb0_override, const u8 *ibdata, bool is32, u32 stride0_override) {
     if (!trace_this_frame(d)) return;
@@ -2219,7 +2248,7 @@ static void dump_draw_geometry(D3D9Device *d, u32 pt, s32 base_vtx, u32 start, u
         fprintf(stderr, "      v[%u]", vi);
         for (int i = 0; i < vd->count; i++) {
             const D3D9VertElem &e = vd->elems[i];
-            if (!((e.usage == 0 || e.usage == 9) || (e.usage == 5 && e.usage_idx < 2) || e.usage == 10 || e.usage == 7)) continue;
+            if (!((e.usage == 0 || e.usage == 9) || e.usage == 5 || e.usage == 10 || e.usage == 7)) continue;
             const u8 *sd = stream_data(e.stream);
             u32 st = stream_stride(e.stream);
             if (!sd || !st) { fprintf(stderr, " u%d=(nostream)", e.usage); continue; }
@@ -2228,6 +2257,10 @@ static void dump_draw_geometry(D3D9Device *d, u32 pt, s32 base_vtx, u32 start, u
                 float f[4] = {0, 0, 0, 0};
                 for (int j = 0; j <= (e.type - 1) && j < 4; j++) memcpy(&f[j], vp + j * 4, 4);
                 fprintf(stderr, " %s%d=(%.3f %.3f %.3f %.3f)", e.usage == 5 ? "uv" : (e.usage == 10 || e.usage == 7 ? "col" : "pos"), e.usage_idx, f[0], f[1], f[2], f[3]);
+            } else if (e.type == 16) { /* HALF4 */
+                u16 hh[4]; memcpy(hh, vp, 8);
+                fprintf(stderr, " %s%d=(%.4f %.4f %.4f %.4f)", e.usage == 5 ? "uv" : (e.usage == 10 || e.usage == 7 ? "col" : "pos"), e.usage_idx,
+                        half_to_float(hh[0]), half_to_float(hh[1]), half_to_float(hh[2]), half_to_float(hh[3]));
             } else {
                 u32 raw = 0; memcpy(&raw, vp, 4);
                 fprintf(stderr, " %s%d=%08x(t%u)", e.usage == 5 ? "uv" : "pos", e.usage_idx, raw, e.type);
