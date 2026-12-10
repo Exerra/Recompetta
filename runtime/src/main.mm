@@ -94,7 +94,9 @@ int main(int argc, char **argv) {
         }
 
         SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
-        SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "0");
+        /* Native macOS fullscreen: the game gets its own Space ("workspace"),
+         * with the usual menu-bar/dock behavior, instead of a borderless window. */
+        SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "1");
         if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS)) {
             fprintf(stderr, "[bayo] SDL_Init warning: %s\n", SDL_GetError());
         }
