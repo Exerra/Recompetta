@@ -2036,10 +2036,74 @@ static void dev_SetIndices(XCtx *c, void *u) {
     ret_stdcall(c, 0, 8);
 }
 
+/* F9 diagnostics: for effect draws, log primitive info and decode a few
+ * vertices (position / texcoord0 / vertex colour) from the bound buffers. */
+static void dump_draw_geometry(D3D9Device *d, u32 pt, s32 base_vtx, u32 start, u32 count,
+                               bool indexed, const u8 *vb0_override, const u8 *ibdata, bool is32, u32 stride0_override) {
+    if (!trace_this_frame(d)) return;
+    if (!d->cur_vs || !d->cur_vs->debug_name || strncmp(d->cur_vs->debug_name, "esp", 3) != 0) return;
+    D3D9VertDecl *vd = d->cur_vdecl ? d->cur_vdecl : (d->cur_fvf ? &d->fvf_vdecl : NULL);
+    if (!vd) return;
+    auto stream_data = [&](int s) -> const u8 * {
+        if (s == 0 && vb0_override) return vb0_override;
+        D3D9Buf *b = d->cur_vb[s];
+        if (!b) return NULL;
+        return b->staging_va ? (const u8 *)gptr(b->staging_va) : (b->mtl ? (const u8 *)[b->mtl contents] : NULL);
+    };
+    auto stream_stride = [&](int s) -> u32 { return (s == 0 && stride0_override) ? stride0_override : d->cur_vb_stride[s]; };
+    fprintf(stderr, "    [geom] pt=%u base=%d start=%u count=%u idx=%d decl=%d\n",
+            pt, base_vtx, start, count, (int)indexed, vd->count);
+    for (int s = 0; s < 8; s++) {
+        if (!d->cur_vb[s]) continue;
+        fprintf(stderr, "      [stream] %d va=%08x off=%u stride=%u\n", s,
+                d->cur_vb[s]->guest_va, d->cur_vb_off[s], stream_stride(s));
+    }
+    for (int i = 0; i < vd->count; i++) {
+        const D3D9VertElem &e = vd->elems[i];
+        fprintf(stderr, "      [decl] stream=%u off=%u type=%u usage=%u idx=%u\n", e.stream, e.offset, e.type, e.usage, e.usage_idx);
+    }
+    u32 vcount = count;
+    switch (pt) {
+        case 1: vcount = count; break;
+        case 2: vcount = count * 2; break;
+        case 3: vcount = count + 1; break;
+        case 4: vcount = count * 3; break;
+        case 5: case 6: vcount = count + 2; break;
+        default: break;
+    }
+    for (u32 k = 0; k < vcount && k < 8; k++) {
+        u32 vi = (indexed && ibdata) ? (is32 ? ((const u32 *)ibdata)[start + k] : ((const u16 *)ibdata)[start + k])
+                                    : start + k;
+        fprintf(stderr, "      v[%u]", vi);
+        for (int i = 0; i < vd->count; i++) {
+            const D3D9VertElem &e = vd->elems[i];
+            if (!((e.usage == 0 || e.usage == 9) || (e.usage == 5 && e.usage_idx < 2) || e.usage == 10 || e.usage == 7)) continue;
+            const u8 *sd = stream_data(e.stream);
+            u32 st = stream_stride(e.stream);
+            if (!sd || !st) { fprintf(stderr, " u%d=(nostream)", e.usage); continue; }
+            const u8 *vp = sd + (size_t)d->cur_vb_off[e.stream] + (size_t)(base_vtx + (s32)vi) * st + e.offset;
+            if (e.type >= 1 && e.type <= 3) {
+                float f[4] = {0, 0, 0, 0};
+                for (int j = 0; j <= (e.type - 1) && j < 4; j++) memcpy(&f[j], vp + j * 4, 4);
+                fprintf(stderr, " %s%d=(%.3f %.3f %.3f %.3f)", e.usage == 5 ? "uv" : (e.usage == 10 || e.usage == 7 ? "col" : "pos"), e.usage_idx, f[0], f[1], f[2], f[3]);
+            } else {
+                u32 raw = 0; memcpy(&raw, vp, 4);
+                fprintf(stderr, " %s%d=%08x(t%u)", e.usage == 5 ? "uv" : "pos", e.usage_idx, raw, e.type);
+            }
+        }
+        fprintf(stderr, "\n");
+    }
+}
+
 static void dev_DrawPrimitive(XCtx *c, void *u) {
     D3D9Device *d = (D3D9Device *)u;
     u32 pt = g_arg(c, 1), start = g_arg(c, 2), pcnt = g_arg(c, 3);
     if (pcnt == 0) { ret_stdcall(c, 0, 16); return; }
+    {
+        const u8 *vbd = (d->cur_vb[0] && d->cur_vb[0]->staging_va) ? (const u8 *)gptr(d->cur_vb[0]->staging_va)
+                      : (d->cur_vb[0] && d->cur_vb[0]->mtl) ? (const u8 *)[d->cur_vb[0]->mtl contents] : NULL;
+        if (vbd) dump_draw_geometry(d, pt, 0, start, pcnt, false, vbd, NULL, false, d->cur_vb_stride[0]);
+    }
     if (trace_this_frame(d) && (pt == 6 || (d->cur_ps && d->cur_ps->debug_name && strstr(d->cur_ps->debug_name, "espshaderline")))) {
         fprintf(stderr, "    [DP] pt=%u start=%u pcnt=%u stride0=%u\n", pt, start, pcnt, d->cur_vb_stride[0]);
     }
@@ -2067,6 +2131,12 @@ static void dev_DrawIndexedPrimitive(XCtx *c, void *u) {
     u32 pt = g_arg(c, 1); s32 base_vtx = (s32)g_arg(c, 2);
     u32 start_idx = g_arg(c, 5), pcnt = g_arg(c, 6);
     if (pcnt == 0 || !d->cur_ib || !d->cur_ib->mtl) { ret_stdcall(c, 0, 28); return; }
+    {
+        const u8 *vbd = (d->cur_vb[0] && d->cur_vb[0]->staging_va) ? (const u8 *)gptr(d->cur_vb[0]->staging_va)
+                      : (d->cur_vb[0] && d->cur_vb[0]->mtl) ? (const u8 *)[d->cur_vb[0]->mtl contents] : NULL;
+        const u8 *ibd = d->cur_ib->staging_va ? (const u8 *)gptr(d->cur_ib->staging_va) : (const u8 *)[d->cur_ib->mtl contents];
+        if (vbd) dump_draw_geometry(d, pt, base_vtx, start_idx, pcnt, true, vbd, ibd, d->cur_ib->fmt == 102, d->cur_vb_stride[0]);
+    }
     if (trace_this_frame(d) && (pt == 6 || (d->cur_ps && d->cur_ps->debug_name && strstr(d->cur_ps->debug_name, "espshaderline")))) {
         fprintf(stderr, "    [DIP] pt=%u base=%d start=%u pcnt=%u stride0=%u\n", pt, base_vtx, start_idx, pcnt, d->cur_vb_stride[0]);
     }
@@ -2125,6 +2195,7 @@ static void dev_DrawPrimitiveUP(XCtx *c, void *u) {
     }
     u32 saved_stride = d->cur_vb_stride[0];
     d->cur_vb_stride[0] = stride;
+    dump_draw_geometry(d, pt, 0, 0, pcnt, false, (const u8 *)gptr(data_va), NULL, false, stride);
     dev_bind_draw_state(d, 0);
     if (d->cur_enc) {
         u32 vcnt = 0;
@@ -2162,6 +2233,7 @@ static void dev_DrawIndexedPrimitiveUP(XCtx *c, void *u) {
     if (pcnt == 0 || !idx_va || !vtx_va || !stride) { ret_stdcall(c, 0, 36); return; }
     u32 saved_stride = d->cur_vb_stride[0];
     d->cur_vb_stride[0] = stride;
+    dump_draw_geometry(d, pt, (s32)min_vtx, 0, pcnt, true, (const u8 *)gptr(vtx_va), (const u8 *)gptr(idx_va), idx_fmt == 102, stride);
     dev_bind_draw_state(d, 0);
     if (d->cur_enc) {
         u32 vbytes = (min_vtx + num_vtx) * stride;
