@@ -580,8 +580,8 @@ static void ctab_SetFloatArray(XCtx *c, void *u) {
     u32 pf = g_arg(c, 3), cnt = g_arg(c, 4);
     if (v && pf && cnt) {
         u32 vecs = (cnt + 3) / 4;
-        if (vecs > 64) vecs = 64;
-        float tmp[64 * 4];
+        if (vecs > 256) vecs = 256; /* VS constant file holds 256 vec4 */
+        float tmp[256 * 4];
         memset(tmp, 0, vecs * 16);
         memcpy(tmp, gptr(pf), (cnt < vecs * 4 ? cnt : vecs * 4) * 4);
         bayo_d3d9_set_shader_const_f(t->is_ps, v->reg_index + eoff, tmp, vecs);
