@@ -2180,8 +2180,11 @@ static void dump_draw_geometry(D3D9Device *d, u32 pt, s32 base_vtx, u32 start, u
         case 5: case 6: vcount = count + 2; break;
         default: break;
     }
-    if (d->cur_vs && d->cur_vs->debug_name && strstr(d->cur_vs->debug_name, "multiparticle")) {
+    if (d->cur_vs && d->cur_vs->debug_name && (strstr(d->cur_vs->debug_name, "multiparticle") || strstr(d->cur_vs->debug_name, "espshaderalmask"))) {
         for (int i = 0; i < 20; i++)
+            fprintf(stderr, "      c[%d]=(%.4f %.4f %.4f %.4f)\n", i,
+                    d->vs_consts.c[i][0], d->vs_consts.c[i][1], d->vs_consts.c[i][2], d->vs_consts.c[i][3]);
+        for (int i = 24; i < 28; i++)
             fprintf(stderr, "      c[%d]=(%.4f %.4f %.4f %.4f)\n", i,
                     d->vs_consts.c[i][0], d->vs_consts.c[i][1], d->vs_consts.c[i][2], d->vs_consts.c[i][3]);
         for (int i = 184; i < 190; i++)
