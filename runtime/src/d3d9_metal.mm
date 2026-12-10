@@ -777,6 +777,19 @@ static bool draw_hidden(D3D9Device *d) {
     return g_hide_name == d->cur_vs->debug_name;
 }
 
+/* F5: draw the selected effect shader with a plain white texture instead of
+ * hiding it, so its actual quad geometry is visible. */
+static int g_force_white = 0;
+extern "C" void bayo_d3d9_toggle_force_white(void) {
+    g_force_white = !g_force_white;
+    fprintf(stderr, "[hide] force white texture %s\n", g_force_white ? "ON" : "OFF");
+}
+extern "C" int bayo_d3d9_force_white(void) { return g_force_white; }
+static bool force_white(D3D9Device *d) {
+    if (!g_force_white || g_hide_name.empty() || !d->cur_vs || !d->cur_vs->debug_name) return false;
+    return g_hide_name == d->cur_vs->debug_name;
+}
+
 static void dump_texture_raw(D3D9Device *d, id<MTLTexture> tex, const char *path);
 
 static void dev_bind_draw_state(D3D9Device *d, u32 num_streams_used) {
@@ -932,10 +945,11 @@ static void dev_bind_draw_state(D3D9Device *d, u32 num_streams_used) {
 
     /* Bind fragment textures & samplers (0..15) */
     uint16_t cmask = d->cur_ps ? d->cur_ps->cube_mask : 0u;
+    bool white = force_white(d);
     for (int i = 0; i < 16; i++) {
         bool want_cube = ((cmask >> i) & 1u) != 0;
         id<MTLTexture> t = want_cube ? d->dummy_cube_tex : d->dummy_white_tex;
-        if (d->cur_tex[i] && d->cur_tex[i]->mtl) {
+        if (!white && d->cur_tex[i] && d->cur_tex[i]->mtl) {
             bool is_cube = (d->cur_tex[i]->mtl.textureType == MTLTextureTypeCube);
             if (is_cube == want_cube) {
                 t = bayo_icons_maybe_override(d->dev, d->cur_tex[i]->content_hash, d->cur_tex[i]->w, d->cur_tex[i]->h, d->cur_tex[i]->mtl);

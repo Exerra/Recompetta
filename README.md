@@ -136,6 +136,7 @@ open Bayonetta.app
 | `F10` | Toggle god mode (infinite health) |
 | `F6` | Toggle one-hit kills |
 | `F7` | Cycle which effect shader is hidden (graphics debugging) |
+| `F5` | Toggle white-texture rendering of the selected effect shader (shows its raw quad geometry) |
 
 ## 8. Saves
 

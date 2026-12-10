@@ -38,6 +38,8 @@ extern "C" int bayo_hit_kill(void) {
 
 extern "C" void bayo_d3d9_cycle_hide_shader(void);
 extern "C" const char *bayo_d3d9_hidden_shader(void);
+extern "C" void bayo_d3d9_toggle_force_white(void);
+extern "C" int bayo_d3d9_force_white(void);
 
 extern SDL_Window *g_sdl_window;
 extern volatile uint64_t g_bayo_frame_count;
@@ -54,9 +56,10 @@ void bayo_update_window_title(void) {
     const char *mode_s = (g_icon_override == ICON_STYLE_AUTO) ? "Auto" : (g_icon_override == ICON_STYLE_PS5 ? "PS5" : "Xbox");
     const char *icon_s = (active == ICON_STYLE_PS5) ? "PS5 DualSense" : "Xbox";
     char title[256];
-    snprintf(title, sizeof(title), "Bayonetta (Apple Silicon Metal) — Icons:%s [%s|F8] God:%s [F10] 1Hit:%s [F6] Hide:%s [F7]",
+    snprintf(title, sizeof(title), "Bayonetta (Apple Silicon Metal) — Icons:%s [%s|F8] God:%s [F10] 1Hit:%s [F6] Hide:%s%s [F7]",
              icon_s, mode_s, bayo_god_mode() ? "ON" : "OFF", bayo_hit_kill() ? "ON" : "OFF",
-             bayo_d3d9_hidden_shader()[0] ? bayo_d3d9_hidden_shader() : "-");
+             bayo_d3d9_hidden_shader()[0] ? bayo_d3d9_hidden_shader() : "-",
+             bayo_d3d9_force_white() ? " (white)" : "");
     SDL_SetWindowTitle(g_sdl_window, title);
 }
 
@@ -158,6 +161,11 @@ void bayo_input_process_sdl_event(const SDL_Event *ev) {
             /* F7 cycles which effect shader is hidden (graphics debugging) */
             if (ev->key.scancode == SDL_SCANCODE_F7 && !ev->key.repeat) {
                 bayo_d3d9_cycle_hide_shader();
+                bayo_update_window_title();
+            }
+            /* F5 toggles white-texture rendering of the selected effect shader */
+            if (ev->key.scancode == SDL_SCANCODE_F5 && !ev->key.repeat) {
+                bayo_d3d9_toggle_force_white();
                 bayo_update_window_title();
             }
             u8 dik = sdl_scancode_to_dik(ev->key.scancode);
