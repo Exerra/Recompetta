@@ -2071,6 +2071,14 @@ static void dump_draw_geometry(D3D9Device *d, u32 pt, s32 base_vtx, u32 start, u
         case 5: case 6: vcount = count + 2; break;
         default: break;
     }
+    if (d->cur_vs && d->cur_vs->debug_name && strstr(d->cur_vs->debug_name, "multiparticle")) {
+        for (int i = 0; i < 20; i++)
+            fprintf(stderr, "      c[%d]=(%.4f %.4f %.4f %.4f)\n", i,
+                    d->vs_consts.c[i][0], d->vs_consts.c[i][1], d->vs_consts.c[i][2], d->vs_consts.c[i][3]);
+        for (int i = 184; i < 190; i++)
+            fprintf(stderr, "      c[%d]=(%.4f %.4f %.4f %.4f)\n", i,
+                    d->vs_consts.c[i][0], d->vs_consts.c[i][1], d->vs_consts.c[i][2], d->vs_consts.c[i][3]);
+    }
     for (u32 k = 0; k < vcount && k < 8; k++) {
         u32 vi = (indexed && ibdata) ? (is32 ? ((const u32 *)ibdata)[start + k] : ((const u16 *)ibdata)[start + k])
                                     : start + k;
