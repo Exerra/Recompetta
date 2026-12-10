@@ -772,14 +772,16 @@ extern "C" const char *bayo_d3d9_hidden_shader(void) {
     return g_hide_name.empty() ? "" : g_hide_name.c_str();
 }
 
+static int g_force_white = 0;
+
 static bool draw_hidden(D3D9Device *d) {
     if (g_hide_name.empty() || !d->cur_vs || !d->cur_vs->debug_name) return false;
+    if (g_force_white) return false;   /* white mode draws it instead of hiding */
     return g_hide_name == d->cur_vs->debug_name;
 }
 
 /* F5: draw the selected effect shader with a plain white texture instead of
  * hiding it, so its actual quad geometry is visible. */
-static int g_force_white = 0;
 extern "C" void bayo_d3d9_toggle_force_white(void) {
     g_force_white = !g_force_white;
     fprintf(stderr, "[hide] force white texture %s\n", g_force_white ? "ON" : "OFF");
