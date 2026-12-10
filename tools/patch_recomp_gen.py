@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Post-process the XRC output for Bayonetta's jump-table dispatcher.
+
+Run after regenerating recomp/gen and before building:
+
+    python3 tools/patch_recomp_gen.py && ninja -C build
+
+Why: xf_008cc3c0 dispatches through a 0x147d-entry jump table at 0x8cce8c.
+XRC only emits switch cases for the first 512 slots (and skips targets it did
+not lift), so every later slot fell into a fallback that *called* the table
+target as if it were a function. Most targets are labels inside the same
+function or MSVC error thunks (push A; push B; push ERR; jmp 0x8cce1d), which
+produced "call to unknown guest address 0x008cca37" and later NULL-callback
+crashes.
+
+This script reads the real table from Bayonetta.exe and extends the switch:
+  * targets that exist as labels  -> goto that label
+  * error thunks                  -> push their arguments, goto 0x8cce1d
+  * the three remaining targets   -> hand-written equivalents
+The patch is idempotent and only touches generated code.
+"""
+import pathlib
+import re
+import struct
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+EXE = ROOT / "GameFile/Bayonetta.exe"
+PATH = ROOT / "recomp/gen/src/page_008c.c"
+
+TABLE_VA = 0x8C_CE8C
+TABLE_N = 0x147D
+HANDLER = 0x8C_CE1D
+IMAGE_BASE = 0x400000
+
+CASES_MARK = "/* extended jump-table cases */"
+THUNK_MARK = "/* Unlifted targets are MSVC error thunks"
+
+
+# --------------------------------------------------------------------------- PE
+def pe_sections(data):
+    pe = struct.unpack_from("<I", data, 0x3C)[0]
+    nsec = struct.unpack_from("<H", data, pe + 6)[0]
+    opt = struct.unpack_from("<H", data, pe + 20)[0]
+    base = pe + 24 + opt
+    secs = []
+    for i in range(nsec):
+        o = base + i * 40
+        vsz, va, rsz, raw = struct.unpack_from("<IIII", data, o + 8)
+        secs.append((va, vsz, raw, rsz))
+    return secs
+
+
+def rva2off(secs, rva):
+    for va, vsz, raw, rsz in secs:
+        if va <= rva < va + max(vsz, rsz):
+            return raw + (rva - va)
+    return None
+
+
+def read_table(data, secs):
+    off = rva2off(secs, TABLE_VA - IMAGE_BASE)
+    if off is None:
+        raise SystemExit("jump table not found in exe")
+    return list(struct.unpack_from("<%dI" % TABLE_N, data, off))
+
+
+def decode_thunk(data, secs, va):
+    """Return the three pushed dwords if va is 'push; push; push; jmp handler'."""
+    off = rva2off(secs, va - IMAGE_BASE)
+    if off is None:
+        return None
+    p, vals = off, []
+    for _ in range(3):
+        op = data[p]
+        if op == 0x6A:
+            vals.append(data[p + 1])
+            p += 2
+        elif op == 0x68:
+            vals.append(struct.unpack_from("<I", data, p + 1)[0])
+            p += 5
+        else:
+            return None
+    if data[p] != 0xE9:
+        return None
+    rel = struct.unpack_from("<i", data, p + 1)[0]
+    if va + (p - off) + 5 + rel != HANDLER:
+        return None
+    return vals
+
+
+# ------------------------------------------------------------------ patch steps
+def patch_cases(src, data, secs):
+    if CASES_MARK in src:
+        return src
+    table = read_table(data, secs)
+    all_cases = set(int(m, 16) for m in re.findall(r"case (0x[0-9a-f]+)u: goto", src))
+    slots = [TABLE_VA + i * 4 for i in range(TABLE_N)]
+    cased = set(s for s in slots if s in all_cases)
+    todo = [s for s in slots if s not in cased]
+
+    labels = set(int(m, 16) for m in re.findall(r"L_([0-9a-f]{8}):", src))
+    by_target = {}
+    for s in todo:
+        by_target.setdefault(table[(s - TABLE_VA) // 4], []).append(s)
+
+    out = ["    " + CASES_MARK + "\n"]
+    for target in sorted(by_target):
+        for s in by_target[target]:
+            out.append("    case 0x%xu:\n" % s)
+        if target in labels:
+            out.append("        goto L_%08x;\n" % target)
+            continue
+        vals = decode_thunk(data, secs, target)
+        if vals:
+            for v in vals:
+                out.append("        r_esp -= 4; MX32(r_esp) = 0x%xu;\n" % v)
+            out.append("        goto L_008cce1d;\n")
+            continue
+        # Three hand-checked targets that read a field before reporting.
+        if target in (0x8CCA24, 0x8CC7A5, 0x8CC947):
+            out.append("        { u32 v = M32(r_esi + 0x354);\n")
+            out.append("          r_esp -= 4; MX32(r_esp) = v;\n")
+            out.append("          r_esp -= 4; MX32(r_esp) = 0;\n")
+            out.append("          r_esp -= 4; MX32(r_esp) = 0xbd;\n")
+            if target == 0x8CC947:
+                out.append("          r_ecx = r_esi; }\n")
+            else:
+                out.append("        }\n")
+            out.append("        goto L_008cce1d;\n")
+            continue
+        out.append('        fprintf(stderr, "[8cc3c0] unhandled target %08x\\n", 0x%xu);\n' % (target, target))
+        out.append("        goto L_008cce6f;\n")
+
+    anchor = "    case 0x8cd688u: goto L_008cce6f;\n    }\n    { u32 _t = M32(_ea);\n"
+    if anchor not in src:
+        raise SystemExit("switch anchor not found - update the patch")
+    return src.replace(anchor, "    case 0x8cd688u: goto L_008cce6f;\n" + "".join(out) + "    }\n    { u32 _t = M32(_ea);\n", 1)
+
+
+def patch_thunks(src):
+    if THUNK_MARK in src:
+        return src
+    old = """\
+    { u32 _t = M32(_ea);
+    { u32 x_ip_ = MX32(r_esp); r_esp += 4;
+    x_ra_ = x_ip_;
+    XCALL(_t);
+    r_esp -= 4; MX32(r_esp) = x_ip_; }
+    XRC_RETURN(0);
+    }
+"""
+    new = """\
+    { u32 _t = M32(_ea);
+    u32 x_ip_ = MX32(r_esp); r_esp += 4;
+    /* Unlifted targets are MSVC error thunks: push A; push B; push ERR; jmp 0x8cce1d.
+     * Decode and emulate them faithfully on the guest stack. */
+    u32 p = _t, a[3];
+    for (int k = 0; k < 3; k++) {
+        u8 op = M8(p);
+        if (op == 0x6a) { a[k] = M8(p + 1); p += 2; }
+        else if (op == 0x68) { a[k] = M32(p + 1); p += 5; }
+        else { a[k] = 0; break; }
+    }
+    u32 jt = (M8(p) == 0xe9) ? (p + 5u + M32(p + 1)) : 0;
+    r_esp -= 4; MX32(r_esp) = x_ip_;
+    if (jt == 0x8cce1du) {
+        r_esp -= 4; MX32(r_esp) = a[0];
+        r_esp -= 4; MX32(r_esp) = a[1];
+        r_esp -= 4; MX32(r_esp) = a[2];
+        goto L_008cce1d;
+    }
+    XCALL(_t);
+    XRC_RETURN(0);
+    }
+"""
+    if old not in src:
+        raise SystemExit("fallback anchor not found - update the patch")
+    return src.replace(old, new, 1)
+
+
+def main():
+    if not PATH.exists():
+        print("%s not found - generate the recomp output first" % PATH, file=sys.stderr)
+        return 1
+    data = EXE.read_bytes()
+    secs = pe_sections(data)
+    src = PATH.read_text()
+    orig = src
+    src = patch_cases(src, data, secs)
+    src = patch_thunks(src)
+    if "#include <stdio.h>" not in src:
+        src = src.replace('#include "xrc.h"\n', '#include "xrc.h"\n#include <stdio.h>\n', 1)
+    if src != orig:
+        PATH.write_text(src)
+        print("patched %s" % PATH)
+    else:
+        print("already patched")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
