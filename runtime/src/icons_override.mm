@@ -34,7 +34,9 @@ struct IconCacheEntry {
 };
 
 static std::unordered_map<uint64_t, IconCacheEntry> g_icon_cache;
-static std::mutex g_icon_cache_mtx;
+/* Heap-allocated and never destroyed: a static destructor could run while a
+ * guest thread is still drawing during shutdown. */
+static std::mutex &icon_cache_mutex() { static std::mutex *m = new std::mutex(); return *m; }
 static bool g_log_ui_hashes = false;
 
 extern "C" void bayo_icons_set_log_hashes(bool enabled) {
@@ -97,7 +99,7 @@ id<MTLTexture> bayo_icons_maybe_override(id<MTLDevice> dev, uint64_t tex_hash, u
 
     /* Draw calls can come from several guest job threads; the cache (and the
      * reference returned by operator[]) is not safe to touch concurrently. */
-    std::lock_guard<std::mutex> lock(g_icon_cache_mtx);
+    std::lock_guard<std::mutex> lock(icon_cache_mutex());
     auto &entry = g_icon_cache[tex_hash];
     if (!entry.checked) {
         entry.checked = true;

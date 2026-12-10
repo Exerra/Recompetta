@@ -56,6 +56,17 @@ int main(int argc, char **argv) {
             }
         }
 
+        /* Launched from Finder there is no terminal: when stderr is /dev/null,
+         * append diagnostics to a log file so crashes are not lost. */
+        {
+            struct stat sst;
+            if (fstat(fileno(stderr), &sst) == 0 && S_ISCHR(sst.st_mode) && sst.st_rdev == makedev(3, 3)) {
+                char logp[1200];
+                snprintf(logp, sizeof(logp), "%s/bayo.log", g_save_dir);
+                if (freopen(logp, "a", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
+            }
+        }
+
         SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
         SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "0");
         if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS)) {
