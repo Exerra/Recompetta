@@ -1,5 +1,6 @@
 /* main.mm - Native Apple Silicon macOS entry point for Bayonetta Static Recomp. */
 #import <Foundation/Foundation.h>
+#import <AppKit/AppKit.h>
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,19 +31,102 @@ static void *bayo_log_tee(void *arg) {
     return NULL;
 }
 
+/* ---- game folder discovery / first-run setup ---------------------------- */
+static bool game_files_present(const char *dir) {
+    if (!dir || !dir[0]) return false;
+    char p[1300];
+    snprintf(p, sizeof(p), "%s/Bayonetta.exe", dir);
+    return access(p, R_OK) == 0;
+}
+
+static void game_dir_config_path(char *out, size_t cap) {
+    snprintf(out, cap, "%s/game_dir.txt", g_save_dir);
+}
+
+static bool read_game_dir_config(char *out, size_t cap) {
+    char p[1300];
+    game_dir_config_path(p, sizeof(p));
+    FILE *f = fopen(p, "r");
+    if (!f) return false;
+    bool ok = fgets(out, (int)cap, f) != NULL;
+    fclose(f);
+    if (!ok) return false;
+    out[strcspn(out, "\r\n")] = 0;
+    return out[0] != 0;
+}
+
+static void write_game_dir_config(const char *dir) {
+    char p[1300];
+    game_dir_config_path(p, sizeof(p));
+    FILE *f = fopen(p, "w");
+    if (!f) return;
+    fprintf(f, "%s\n", dir);
+    fclose(f);
+}
+
+static bool try_game_dir(const char *dir) {
+    if (!game_files_present(dir)) return false;
+    snprintf(g_game_dir, sizeof(g_game_dir), "%s", dir);
+    return true;
+}
+
+static bool resolve_game_dir(void) {
+    char cfg[1200];
+    if (read_game_dir_config(cfg, sizeof(cfg)) && try_game_dir(cfg)) return true;
+    NSString *bundle_parent = [[[NSBundle mainBundle] bundlePath] stringByDeletingLastPathComponent];
+    NSString *cand_bundle = [bundle_parent stringByAppendingPathComponent:@"GameFile"];
+    if (try_game_dir(cand_bundle.UTF8String)) return true;
+    if (try_game_dir("GameFile")) return true;  /* ./GameFile */
+    if (try_game_dir(".")) return true;         /* Bayonetta.exe in cwd */
+    return false;
+}
+
+static void show_alert(NSString *msg, NSString *info, NSString *button) {
+    [NSApplication sharedApplication];
+    NSAlert *a = [[NSAlert alloc] init];
+    a.messageText = msg;
+    a.informativeText = info;
+    [a addButtonWithTitle:button];
+    [a runModal];
+}
+
+/* Native "choose your game folder" flow. Returns true and fills g_game_dir
+ * (and remembers it) when a folder containing Bayonetta.exe was picked. */
+static bool prompt_for_game_dir(void) {
+    [NSApplication sharedApplication];
+    for (int attempt = 0; attempt < 3; attempt++) {
+        NSAlert *alert = [[NSAlert alloc] init];
+        alert.messageText = @"Locate your Bayonetta game files";
+        alert.informativeText = @"This app does not include the game. Choose the folder that contains Bayonetta.exe - usually your Bayonetta install folder, or a folder named GameFile.";
+        [alert addButtonWithTitle:@"Choose Folder…"];
+        [alert addButtonWithTitle:@"Quit"];
+        if ([alert runModal] != NSAlertFirstButtonReturn) return false;
+
+        NSOpenPanel *panel = [NSOpenPanel openPanel];
+        panel.canChooseFiles = YES;
+        panel.canChooseDirectories = YES;
+        panel.allowsMultipleSelection = NO;
+        panel.message = @"Select the folder containing Bayonetta.exe";
+        if ([panel runModal] != NSModalResponseOK || !panel.URL) return false;
+        NSString *path = panel.URL.path;
+        BOOL isDir = NO;
+        if ([[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&isDir] && !isDir)
+            path = [path stringByDeletingLastPathComponent];
+        if (try_game_dir(path.UTF8String)) {
+            write_game_dir_config(g_game_dir);
+            return true;
+        }
+        show_alert(@"Bayonetta.exe was not found there",
+                   [NSString stringWithFormat:@"No Bayonetta.exe in %@. Pick the folder that contains the game executable.", path],
+                   @"OK");
+    }
+    return false;
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
-        /* Default game directory: check beside Bayonetta.app bundle first, then repo root */
-        NSString *bundle_parent = [[[NSBundle mainBundle] bundlePath] stringByDeletingLastPathComponent];
-        NSString *cand_bundle = [bundle_parent stringByAppendingPathComponent:@"GameFile"];
-        if ([[NSFileManager defaultManager] fileExistsAtPath:[cand_bundle stringByAppendingPathComponent:@"Bayonetta.exe"]]) {
-            snprintf(g_game_dir, sizeof(g_game_dir), "%s", cand_bundle.UTF8String);
-        } else {
-            snprintf(g_game_dir, sizeof(g_game_dir),
-                     "/Users/savics/Desktop/Code/ReverseEng/BayonettaMac/GameFile");
-        }
-
-        /* Default save directory: ~/Library/Application Support/Bayonetta */
+        /* Save directory: ~/Library/Application Support/Bayonetta. It also holds
+         * the remembered game folder and bayo.log. */
         const char *home = getenv("HOME");
         if (home) {
             snprintf(g_save_dir, sizeof(g_save_dir), "%s/Library/Application Support/Bayonetta", home);
@@ -50,6 +134,10 @@ int main(int argc, char **argv) {
             snprintf(g_save_dir, sizeof(g_save_dir), "./saves");
         }
         mkdir(g_save_dir, 0755);
+
+        bool game_dir_set = false, force_setup = false;
+        const char *env_gd = getenv("BAYO_GAME_DIR");
+        if (env_gd && try_game_dir(env_gd)) game_dir_set = true;
 
         const char *env_win = getenv("BAYO_WINDOWED");
         if (env_win && atoi(env_win) != 0) bayo_set_start_windowed(true);
@@ -64,7 +152,10 @@ int main(int argc, char **argv) {
             } else if (strcmp(argv[i], "--fullscreen") == 0) {
                 bayo_set_start_windowed(false);
             } else if (strncmp(argv[i], "--game-dir=", 11) == 0) {
-                snprintf(g_game_dir, sizeof(g_game_dir), "%s", argv[i] + 11);
+                game_dir_set = try_game_dir(argv[i] + 11);
+                if (!game_dir_set) snprintf(g_game_dir, sizeof(g_game_dir), "%s", argv[i] + 11);
+            } else if (strcmp(argv[i], "--setup") == 0) {
+                force_setup = true;
             } else if (strcmp(argv[i], "--icons=ps5") == 0) {
                 bayo_set_icon_style_override(2);
             } else if (strcmp(argv[i], "--icons=xbox") == 0) {
@@ -72,6 +163,16 @@ int main(int argc, char **argv) {
             } else if (strcmp(argv[i], "--icons=auto") == 0) {
                 bayo_set_icon_style_override(0);
             }
+        }
+
+        /* Find the game files (or ask for them once and remember the answer). */
+        if (!game_dir_set && !force_setup) game_dir_set = resolve_game_dir();
+        if (!game_dir_set || force_setup) game_dir_set = prompt_for_game_dir();
+        if (!game_dir_set) {
+            show_alert(@"Bayonetta game files not found",
+                       @"This app does not include the game. Put your Bayonetta files in a folder named GameFile next to Bayonetta.app (it must contain Bayonetta.exe), or relaunch with --setup to choose the folder.",
+                       @"Quit");
+            return 1;
         }
 
         /* Always mirror stderr into a log file (in addition to the terminal):

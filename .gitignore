@@ -1,5 +1,6 @@
 GameFile/
 Bayonetta.app/
+dist/
 build/
 recomp/gen/
 recomp/coverage.tsv
