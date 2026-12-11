@@ -313,6 +313,7 @@ struct D3D9Device {
     std::mutex res_mtx;
     std::unordered_map<uint64_t, id<MTLRenderPipelineState>> pso_cache;
     std::unordered_map<uint64_t, id<MTLDepthStencilState>>   dss_cache;
+    std::unordered_map<uint64_t, id<MTLTexture>>             auto_depth_cache;
     std::unordered_map<u32, D3D9Buf*>      bufs;
     std::unordered_map<u32, D3D9VertDecl*> decls;
     std::unordered_map<u32, D3D9Shader*>   shaders;
@@ -488,18 +489,35 @@ static void dev_ensure_encoder(D3D9Device *d) {
         if (d->cur_ds == d->default_depth && rt0_tex) {
             dev_resize_default_depth(d, (u32)rt0_tex.width, (u32)rt0_tex.height);
         }
-        bool size_ok = !rt0_tex || (d->cur_ds->mtl.width >= rt0_tex.width && d->cur_ds->mtl.height >= rt0_tex.height);
-        if (size_ok) {
-            rpd.depthAttachment.texture = d->cur_ds->mtl;
-            rpd.depthAttachment.loadAction = d->clear_depth_pending ? MTLLoadActionClear : MTLLoadActionLoad;
-            rpd.depthAttachment.clearDepth = d->clear_depth;
-            rpd.depthAttachment.storeAction = MTLStoreActionStore;
-            if (d->cur_ds->mtl.pixelFormat == MTLPixelFormatDepth32Float_Stencil8) {
-                rpd.stencilAttachment.texture = d->cur_ds->mtl;
-                rpd.stencilAttachment.loadAction = d->clear_stencil_pending ? MTLLoadActionClear : MTLLoadActionLoad;
-                rpd.stencilAttachment.clearStencil = d->clear_stencil;
-                rpd.stencilAttachment.storeAction = MTLStoreActionStore;
+        id<MTLTexture> depth_tex = d->cur_ds->mtl;
+        if (rt0_tex && (depth_tex.width != rt0_tex.width || depth_tex.height != rt0_tex.height)) {
+            /* D3D9 requires the depth-stencil surface to match the render target.
+             * Bayonetta binds a full-screen depth to smaller targets; use a
+             * matching internal depth buffer so occlusion is correct. */
+            uint64_t k = ((uint64_t)rt0_tex.width << 32) | (uint64_t)rt0_tex.height;
+            k ^= (uint64_t)depth_tex.pixelFormat * 0x9E3779B97F4A7C15ull;
+            auto it = d->auto_depth_cache.find(k);
+            if (it == d->auto_depth_cache.end()) {
+                MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:depth_tex.pixelFormat
+                                                                                            width:rt0_tex.width height:rt0_tex.height mipmapped:NO];
+                td.storageMode = MTLStorageModePrivate;
+                td.usage = MTLTextureUsageRenderTarget;
+                id<MTLTexture> t = [d->dev newTextureWithDescriptor:td];
+                it = d->auto_depth_cache.emplace(k, t).first;
+                fprintf(stderr, "[d3d9] auto depth %ux%u (fmt=%lu) for mismatched render target\n",
+                        (unsigned)t.width, (unsigned)t.height, (unsigned long)t.pixelFormat);
             }
+            depth_tex = it->second;
+        }
+        rpd.depthAttachment.texture = depth_tex;
+        rpd.depthAttachment.loadAction = d->clear_depth_pending ? MTLLoadActionClear : MTLLoadActionLoad;
+        rpd.depthAttachment.clearDepth = d->clear_depth;
+        rpd.depthAttachment.storeAction = MTLStoreActionStore;
+        if (depth_tex.pixelFormat == MTLPixelFormatDepth32Float_Stencil8) {
+            rpd.stencilAttachment.texture = depth_tex;
+            rpd.stencilAttachment.loadAction = d->clear_stencil_pending ? MTLLoadActionClear : MTLLoadActionLoad;
+            rpd.stencilAttachment.clearStencil = d->clear_stencil;
+            rpd.stencilAttachment.storeAction = MTLStoreActionStore;
         }
     }
     d->clear_color_pending = d->clear_depth_pending = d->clear_stencil_pending = false;
