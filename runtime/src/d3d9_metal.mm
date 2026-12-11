@@ -828,12 +828,14 @@ static void dev_bind_draw_state(D3D9Device *d, u32 num_streams_used) {
     if (trace_this_frame(d)) {
         const char *vs_nm = d->cur_vs && d->cur_vs->debug_name ? d->cur_vs->debug_name : "FALLBACK";
         const char *ps_nm = d->cur_ps && d->cur_ps->debug_name ? d->cur_ps->debug_name : "FALLBACK";
-        fprintf(stderr, "  [draw] RT0=%p(%ux%u bb=%d) VS=%s(0x%016llx) PS=%s(0x%016llx) BL=(en=%u %u/%u op=%u bf=0x%08x) VP=(%u,%u,%u,%u) T0=%p(%ux%u fmt=0x%x)\n",
+        fprintf(stderr, "  [draw] RT0=%p(%ux%u bb=%d) DS=%p(%ux%u) VS=%s(0x%016llx) PS=%s(0x%016llx) BL=(en=%u %u/%u op=%u bf=0x%08x) Z=(en=%u wr=%u fn=%u at=%u) VP=(%u,%u,%u,%u) T0=%p(%ux%u fmt=0x%x)\n",
                 d->cur_rt[0], d->cur_rt[0] ? d->cur_rt[0]->w : 0, d->cur_rt[0] ? d->cur_rt[0]->h : 0,
                 d->cur_rt[0] ? (int)d->cur_rt[0]->is_backbuffer : 0,
+                d->cur_ds, d->cur_ds ? d->cur_ds->w : 0, d->cur_ds ? d->cur_ds->h : 0,
                 vs_nm, (unsigned long long)(d->cur_vs ? d->cur_vs->hash : 0),
                 ps_nm, (unsigned long long)(d->cur_ps ? d->cur_ps->hash : 0),
                 d->rs[27], d->rs[19], d->rs[20], d->rs[171], d->rs[193],
+                d->rs[7], d->rs[14], d->rs[23], d->rs[15],
                 d->vp_x, d->vp_y, d->vp_w, d->vp_h,
                 d->cur_tex[0], d->cur_tex[0] ? d->cur_tex[0]->w : 0, d->cur_tex[0] ? d->cur_tex[0]->h : 0,
                 d->cur_tex[0] ? d->cur_tex[0]->fmt : 0);
@@ -1712,7 +1714,7 @@ static void dev_Present(XCtx *c, void *u) {
     dev_end_encoder(d);
     const char *ss_path = getenv("BAYO_SCREENSHOT");
     bool do_f9 = (d->frame_count == g_dump_target_frame);
-    bool do_ss = do_f9 || (ss_path && (d->frame_count == 500 || d->frame_count == 660 || d->frame_count == 820));
+    bool do_ss = do_f9 || (ss_path && (d->frame_count == 500 || d->frame_count == 660 || d->frame_count == 820 || trace_this_frame(d)));
     id<MTLTexture> ss_tex = do_ss && d->cur_drawable ? d->cur_drawable.texture : nil;
     if (d->cur_cmd && d->cur_drawable) {
         [d->cur_cmd presentDrawable:d->cur_drawable];
@@ -2248,9 +2250,19 @@ static float half_to_float(u16 h) {
 static void dump_draw_geometry(D3D9Device *d, u32 pt, s32 base_vtx, u32 start, u32 count,
                                bool indexed, const u8 *vb0_override, const u8 *ibdata, bool is32, u32 stride0_override) {
     if (!trace_this_frame(d)) return;
-    if (!d->cur_vs || !d->cur_vs->debug_name || strncmp(d->cur_vs->debug_name, "esp", 3) != 0) return;
     D3D9VertDecl *vd = d->cur_vdecl ? d->cur_vdecl : (d->cur_fvf ? &d->fvf_vdecl : NULL);
     if (!vd) return;
+    u64 ch = 0xcbf29ce484222325ull;
+    {
+        const u8 *cb = (const u8 *)d->vs_consts.c;
+        for (size_t i = 0; i < sizeof(d->vs_consts.c); i++) { ch ^= cb[i]; ch *= 0x100000001b3ull; }
+    }
+    fprintf(stderr, "    [geom] pt=%u base=%d start=%u count=%u idx=%d vb0=%08x ib=%08x ch=%016llx\n",
+            pt, base_vtx, start, count, (int)indexed,
+            vb0_override ? 0x55555555u : (d->cur_vb[0] ? d->cur_vb[0]->guest_va : 0),
+            vb0_override ? 0x55555555u : (d->cur_ib ? d->cur_ib->guest_va : 0),
+            (unsigned long long)ch);
+    if (!d->cur_vs || !d->cur_vs->debug_name || strncmp(d->cur_vs->debug_name, "esp", 3) != 0) return;
     auto stream_data = [&](int s) -> const u8 * {
         if (s == 0 && vb0_override) return vb0_override;
         D3D9Buf *b = d->cur_vb[s];
