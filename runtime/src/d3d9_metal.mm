@@ -2262,7 +2262,16 @@ static void dump_draw_geometry(D3D9Device *d, u32 pt, s32 base_vtx, u32 start, u
             vb0_override ? 0x55555555u : (d->cur_vb[0] ? d->cur_vb[0]->guest_va : 0),
             vb0_override ? 0x55555555u : (d->cur_ib ? d->cur_ib->guest_va : 0),
             (unsigned long long)ch);
-    if (!d->cur_vs || !d->cur_vs->debug_name || strncmp(d->cur_vs->debug_name, "esp", 3) != 0) return;
+    if (!d->cur_vs || !d->cur_vs->debug_name || strncmp(d->cur_vs->debug_name, "esp", 3) != 0) {
+        if (d->cur_ps && d->cur_ps->debug_name && strncmp(d->cur_ps->debug_name, "modelshader", 11) == 0) {
+            const float *pc = (const float *)d->ps_consts.c;
+            fprintf(stderr, "      [psc] c46.w=%.4f c49=(%.3f %.3f %.3f %.3f) c53=(%.3f %.3f %.3f %.3f) c54=(%.3f %.3f %.3f %.3f) c55.w=%.4f\n",
+                    pc[46*4+3], pc[49*4], pc[49*4+1], pc[49*4+2], pc[49*4+3],
+                    pc[53*4], pc[53*4+1], pc[53*4+2], pc[53*4+3],
+                    pc[54*4], pc[54*4+1], pc[54*4+2], pc[54*4+3], pc[55*4+3]);
+        }
+        return;
+    }
     auto stream_data = [&](int s) -> const u8 * {
         if (s == 0 && vb0_override) return vb0_override;
         D3D9Buf *b = d->cur_vb[s];
