@@ -781,27 +781,34 @@ static bool trace_this_frame(D3D9Device *d) {
 }
 
 /* --- Effect isolation for debugging -------------------------------------
- * F7 cycles through every effect vertex shader seen so far and hides its
- * draws, so a visual glitch can be attributed to one shader by elimination. */
+ * F7 cycles through every vertex shader drawn in the last frame (in draw
+ * order) and hides its draws, so a visual glitch can be attributed to one
+ * shader by elimination. */
 static std::mutex g_esp_mtx;
-static std::vector<std::string> g_esp_names;
+static std::vector<std::string> g_frame_vs;       /* unique VS names, current frame */
+static std::vector<std::string> g_last_frame_vs;  /* snapshot from the last presented frame */
 static std::string g_hide_name;
 
 static void register_esp_shader(D3D9Device *d) {
-    if (!d->cur_vs || !d->cur_vs->debug_name || strncmp(d->cur_vs->debug_name, "esp", 3) != 0) return;
+    if (!d->cur_vs || !d->cur_vs->debug_name) return;
     std::lock_guard<std::mutex> lk(g_esp_mtx);
-    for (auto &s : g_esp_names) if (s == d->cur_vs->debug_name) return;
-    g_esp_names.push_back(d->cur_vs->debug_name);
-    fprintf(stderr, "[hide] effect shader registered: %s\n", d->cur_vs->debug_name);
+    for (auto &s : g_frame_vs) if (s == d->cur_vs->debug_name) return;
+    g_frame_vs.push_back(d->cur_vs->debug_name);
+}
+
+static void snapshot_frame_shaders(void) {
+    std::lock_guard<std::mutex> lk(g_esp_mtx);
+    if (!g_frame_vs.empty()) g_last_frame_vs = g_frame_vs;
+    g_frame_vs.clear();
 }
 
 extern "C" void bayo_d3d9_cycle_hide_shader(void) {
     std::lock_guard<std::mutex> lk(g_esp_mtx);
-    if (g_esp_names.empty()) { fprintf(stderr, "[hide] no effect shaders seen yet\n"); return; }
+    if (g_last_frame_vs.empty()) { fprintf(stderr, "[hide] no shaders seen yet\n"); return; }
     static int idx = -1;
-    idx = (idx + 1) % (int)g_esp_names.size();
-    g_hide_name = g_esp_names[idx];
-    fprintf(stderr, "[hide] hiding effect shader: %s\n", g_hide_name.c_str());
+    idx = (idx + 1) % (int)g_last_frame_vs.size();
+    g_hide_name = g_last_frame_vs[idx];
+    fprintf(stderr, "[hide] hiding shader %d/%d: %s\n", idx + 1, (int)g_last_frame_vs.size(), g_hide_name.c_str());
 }
 
 extern "C" const char *bayo_d3d9_hidden_shader(void) {
@@ -1772,6 +1779,7 @@ static void dev_Present(XCtx *c, void *u) {
     d->bb_cleared_this_frame = false;
     d->ring_idx = (d->ring_idx + 1) % 3;
     d->ring_off = 0;
+    snapshot_frame_shaders();
     d->frame_count++;
     g_bayo_frame_count = d->frame_count;
     if (g_dump_next_frame) {
