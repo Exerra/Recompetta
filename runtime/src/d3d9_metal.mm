@@ -527,6 +527,8 @@ static void dev_ensure_encoder(D3D9Device *d) {
     d->cur_enc = [d->cur_cmd renderCommandEncoderWithDescriptor:rpd];
 }
 
+static bool force_opaque(D3D9Device *d);
+
 static id<MTLRenderPipelineState> dev_get_pso(D3D9Device *d) {
     id<MTLFunction> vs_fn = (d->cur_vs && d->cur_vs->fn) ? d->cur_vs->fn : d->ff_vs;
     id<MTLFunction> ps_fn = (d->cur_ps && d->cur_ps->fn) ? d->cur_ps->fn : d->ff_ps;
@@ -541,7 +543,7 @@ static id<MTLRenderPipelineState> dev_get_pso(D3D9Device *d) {
     }
     MTLPixelFormat dpf = (d->cur_ds && d->cur_ds->mtl) ? d->cur_ds->mtl.pixelFormat : MTLPixelFormatInvalid;
     key = (key * 31ull) ^ (uint64_t)dpf;
-    uint64_t blend_key = (d->rs[27] ? 1ull : 0ull)
+    uint64_t blend_key = ((d->rs[27] && !force_opaque(d)) ? 1ull : 0ull)
                        | ((uint64_t)(d->rs[19] & 0x1Fu) << 1)
                        | ((uint64_t)(d->rs[20] & 0x1Fu) << 6)
                        | ((uint64_t)(d->rs[171] & 0xFu) << 11)
@@ -611,7 +613,7 @@ static id<MTLRenderPipelineState> dev_get_pso(D3D9Device *d) {
     for (int i = 0; i < 4; i++) {
         if (!d->cur_rt[i] || !d->cur_rt[i]->mtl) continue;
         pd.colorAttachments[i].pixelFormat = d->cur_rt[i]->mtl.pixelFormat;
-        if (d->rs[27]) { /* D3DRS_ALPHABLENDENABLE */
+        if (d->rs[27] && !force_opaque(d)) { /* D3DRS_ALPHABLENDENABLE */
             pd.colorAttachments[i].blendingEnabled = YES;
             pd.colorAttachments[i].sourceRGBBlendFactor = d3d9_blend_to_mtl(d->rs[19]);
             pd.colorAttachments[i].destinationRGBBlendFactor = d3d9_blend_to_mtl(d->rs[20]);
@@ -808,10 +810,11 @@ extern "C" const char *bayo_d3d9_hidden_shader(void) {
 
 static int g_force_white = 0;
 static int g_force_ndc = 0;
+static int g_force_opaque = 0;
 
 static bool draw_hidden(D3D9Device *d) {
     if (g_hide_name.empty() || !d->cur_vs || !d->cur_vs->debug_name) return false;
-    if (g_force_white || g_force_ndc) return false;   /* debug modes draw it instead of hiding */
+    if (g_force_white || g_force_ndc || g_force_opaque) return false;   /* debug modes draw it instead of hiding */
     return g_hide_name == d->cur_vs->debug_name;
 }
 
@@ -836,6 +839,18 @@ extern "C" void bayo_d3d9_toggle_force_ndc(void) {
 extern "C" int bayo_d3d9_force_ndc(void) { return g_force_ndc; }
 static bool force_ndc(D3D9Device *d) {
     if (!g_force_ndc || g_hide_name.empty() || !d->cur_vs || !d->cur_vs->debug_name) return false;
+    return g_hide_name == d->cur_vs->debug_name;
+}
+
+/* F3: force the selected effect shader to render opaque (blending off), to
+ * test whether a ghosted/transparent look comes from alpha blending. */
+extern "C" void bayo_d3d9_toggle_force_opaque(void) {
+    g_force_opaque = !g_force_opaque;
+    fprintf(stderr, "[hide] force opaque %s\n", g_force_opaque ? "ON" : "OFF");
+}
+extern "C" int bayo_d3d9_force_opaque(void) { return g_force_opaque; }
+static bool force_opaque(D3D9Device *d) {
+    if (!g_force_opaque || g_hide_name.empty() || !d->cur_vs || !d->cur_vs->debug_name) return false;
     return g_hide_name == d->cur_vs->debug_name;
 }
 
