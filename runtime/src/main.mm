@@ -170,7 +170,7 @@ int main(int argc, char **argv) {
         if (!game_dir_set || force_setup) game_dir_set = prompt_for_game_dir();
         if (!game_dir_set) {
             show_alert(@"Bayonetta game files not found",
-                       @"This app does not include the game. Put your Bayonetta files in a folder named GameFile next to Bayonetta.app (it must contain Bayonetta.exe), or relaunch with --setup to choose the folder.",
+                       @"This app does not include the game. Put your Bayonetta files in a folder named GameFile next to Recompetta.app (it must contain Bayonetta.exe), or relaunch with --setup to choose the folder.",
                        @"Quit");
             return 1;
         }

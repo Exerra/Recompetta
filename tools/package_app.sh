@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-APP="$ROOT/Bayonetta.app"
+APP="$ROOT/Recompetta.app"
 BIN="$ROOT/build/BayonettaMac"
 SDL_DYLIB="/opt/homebrew/lib/libSDL3.0.dylib"
 
@@ -19,7 +19,7 @@ cp "$BIN" "$APP/Contents/MacOS/BayonettaMac"
 cp "$ROOT/build/bayonetta_shaders.metal" "$APP/Contents/Resources/bayonetta_shaders.metal"
 cp "$ROOT/assets/icons/ps5/"*.png "$APP/Contents/Resources/assets/icons/ps5/"
 
-# Bundle libSDL3.0.dylib so Bayonetta.app is self-contained
+# Bundle libSDL3.0.dylib so Recompetta.app is self-contained
 if [ -f "$SDL_DYLIB" ]; then
     cp -L "$SDL_DYLIB" "$APP/Contents/Frameworks/libSDL3.0.dylib"
     chmod 755 "$APP/Contents/Frameworks/libSDL3.0.dylib"
@@ -30,7 +30,7 @@ if [ -f "$SDL_DYLIB" ]; then
     fi
 fi
 
-# Generate Bayonetta.icns from the Umbran Witch Moon emblem if available
+# Generate Recompetta.icns from the Umbran Witch Moon emblem if available
 ICONSET="/tmp/Bayonetta.iconset"
 rm -rf "$ICONSET"
 if [ -f "/tmp/bayo_ui_dds/core_3_99e317f3a157984d_2048x2048.dds.png" ]; then
@@ -68,7 +68,7 @@ EOF
         sz2=$((sz * 2))
         sips -z $sz2 $sz2 /tmp/bayo_icon_1024.png --out "$ICONSET/icon_${sz}x${sz}@2x.png" >/dev/null
     done
-    iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/Bayonetta.icns"
+    iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/Recompetta.icns"
 fi
 
 cat << 'EOF' > "$APP/Contents/Info.plist"
@@ -78,10 +78,10 @@ cat << 'EOF' > "$APP/Contents/Info.plist"
 <dict>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
     <key>CFBundleExecutable</key><string>BayonettaMac</string>
-    <key>CFBundleIconFile</key><string>Bayonetta</string>
-    <key>CFBundleIdentifier</key><string>com.bayonettamac.recomp</string>
+    <key>CFBundleIconFile</key><string>Recompetta</string>
+    <key>CFBundleIdentifier</key><string>com.recompetta.recomp</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-    <key>CFBundleName</key><string>Bayonetta</string>
+    <key>CFBundleName</key><string>Recompetta</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>1.0</string>
     <key>CFBundleVersion</key><string>1</string>

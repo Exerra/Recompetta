@@ -206,7 +206,7 @@ static void u32_CreateWindowExA(XCtx *c) {
         if (start_fs) flags |= SDL_WINDOW_FULLSCREEN;
 
         g_sdl_window = SDL_CreateWindow(
-            title && title[0] ? title : "Bayonetta (Apple Silicon Metal)",
+            title && title[0] ? title : "Recompetta (Apple Silicon Metal)",
             init_w, init_h, flags
         );
         if (g_sdl_window) {

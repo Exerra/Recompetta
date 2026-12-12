@@ -60,7 +60,7 @@ void bayo_update_window_title(void) {
     const char *mode_s = (g_icon_override == ICON_STYLE_AUTO) ? "Auto" : (g_icon_override == ICON_STYLE_PS5 ? "PS5" : "Xbox");
     const char *icon_s = (active == ICON_STYLE_PS5) ? "PS5 DualSense" : "Xbox";
     char title[256];
-    snprintf(title, sizeof(title), "Bayonetta (Apple Silicon Metal) — Icons:%s [%s|F8] God:%s [F10] 1Hit:%s [F6] Hide:%s%s%s%s [F7]",
+    snprintf(title, sizeof(title), "Recompetta (Apple Silicon Metal) — Icons:%s [%s|F8] God:%s [F10] 1Hit:%s [F6] Hide:%s%s%s%s [F7]",
              icon_s, mode_s, bayo_god_mode() ? "ON" : "OFF", bayo_hit_kill() ? "ON" : "OFF",
              bayo_d3d9_hidden_shader()[0] ? bayo_d3d9_hidden_shader() : "-",
              bayo_d3d9_force_white() ? " (white)" : "",

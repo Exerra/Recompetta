@@ -1,4 +1,4 @@
-# BayonettaMac
+# Recompetta
 
 A native Apple Silicon port of **Bayonetta** (Steam, App ID `460790`), built by static
 recompilation of the original 32-bit x86 `Bayonetta.exe` into C, with a hand-written
@@ -17,17 +17,17 @@ No game data is included. You must own Bayonetta and supply your own files.
 ## For players (running the .app)
 
 Build the bundle with `tools/package_app.sh`, or make a shareable zip with
-`tools/make_dist.sh` (writes `dist/Bayonetta-macOS.zip` with the app plus a
+`tools/make_dist.sh` (writes `dist/Recompetta-macOS.zip` with the app plus a
 `HOW TO RUN` file).
 
-1. **Game files:** put them in a folder named `GameFile` next to `Bayonetta.app`,
+1. **Game files:** put them in a folder named `GameFile` next to `Recompetta.app`,
    or simply launch the app - it asks you to pick the folder containing
    `Bayonetta.exe` the first time and remembers it
    (`~/Library/Application Support/Bayonetta/game_dir.txt`).
    Relaunch with `--setup` to choose a different folder.
 2. **First launch:** ad-hoc signed builds are quarantined by Gatekeeper -
-   right-click `Bayonetta.app` → Open, or run once:
-   `xattr -dr com.apple.quarantine Bayonetta.app`
+   right-click `Recompetta.app` → Open, or run once:
+   `xattr -dr com.apple.quarantine Recompetta.app`
 3. **Saves, settings and logs:** `~/Library/Application Support/Bayonetta/`
    (crash/debug output is mirrored to `bayo.log` there).
 
@@ -120,7 +120,7 @@ ninja -C build
 
 # Self-contained .app bundle (ad-hoc signed, bundles SDL3 + shaders + icons)
 tools/package_app.sh
-open Bayonetta.app
+open Recompetta.app
 ```
 
 ### Command-line options
