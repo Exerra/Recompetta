@@ -30,45 +30,21 @@ if [ -f "$SDL_DYLIB" ]; then
     fi
 fi
 
-# Generate Recompetta.icns from the Umbran Witch Moon emblem if available
-ICONSET="/tmp/Bayonetta.iconset"
-rm -rf "$ICONSET"
-if [ -f "/tmp/bayo_ui_dds/core_3_99e317f3a157984d_2048x2048.dds.png" ]; then
+# Generate Recompetta.icns from the 1024x1024 macOS app icon
+ICON_SRC="$ROOT/assets/icons/Recompetta.png"
+if [ -f "$ICON_SRC" ]; then
+    ICON_TMP="$(mktemp -d)"
+    ICONSET="$ICON_TMP/Recompetta.iconset"
     mkdir -p "$ICONSET"
-    # Crop the Umbran Moon crest at (1070, 560, 380x380) into a clean 1024x1024 rounded macOS icon
-    cat << 'EOF' > /tmp/make_icon.m
-#import <Cocoa/Cocoa.h>
-#import <CoreGraphics/CoreGraphics.h>
-#import <ImageIO/ImageIO.h>
-int main(int argc, char **argv) {
-    NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:argv[1]]];
-    CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)url, NULL);
-    CGImageRef full = CGImageSourceCreateImageAtIndex(src, 0, NULL);
-    CGImageRef crop = CGImageCreateWithImageInRect(full, CGRectMake(1080, 560, 340, 340));
-    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-    CGContextRef ctx = CGBitmapContextCreate(NULL, 1024, 1024, 8, 1024*4, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
-    CGMutablePathRef path = CGPathCreateMutable();
-    CGPathAddRoundedRect(path, NULL, CGRectMake(40, 40, 944, 944), 210, 210);
-    CGContextAddPath(ctx, path); CGContextClip(ctx);
-    CGFloat comps[] = { 0.16, 0.04, 0.22, 1.0,  0.03, 0.01, 0.06, 1.0 };
-    CGGradientRef grad = CGGradientCreateWithColorComponents(cs, comps, NULL, 2);
-    CGContextDrawRadialGradient(ctx, grad, CGPointMake(512, 580), 40, CGPointMake(512, 512), 540, kCGGradientDrawsAfterEndLocation);
-    CGContextDrawImage(ctx, CGRectMake(132, 132, 760, 760), crop);
-    CGImageRef out = CGBitmapContextCreateImage(ctx);
-    NSURL *ourl = [NSURL fileURLWithPath:[NSString stringWithUTF8String:argv[2]]];
-    CGImageDestinationRef dst = CGImageDestinationCreateWithURL((__bridge CFURLRef)ourl, CFSTR("public.png"), 1, NULL);
-    CGImageDestinationAddImage(dst, out, NULL); CGImageDestinationFinalize(dst);
-    return 0;
-}
-EOF
-    clang -O2 -framework Cocoa -framework CoreGraphics -framework ImageIO /tmp/make_icon.m -o /tmp/make_icon
-    /tmp/make_icon "/tmp/bayo_ui_dds/core_3_99e317f3a157984d_2048x2048.dds.png" /tmp/bayo_icon_1024.png
     for sz in 16 32 128 256 512; do
-        sips -z $sz $sz /tmp/bayo_icon_1024.png --out "$ICONSET/icon_${sz}x${sz}.png" >/dev/null
+        sips -z "$sz" "$sz" "$ICON_SRC" --out "$ICONSET/icon_${sz}x${sz}.png" >/dev/null
         sz2=$((sz * 2))
-        sips -z $sz2 $sz2 /tmp/bayo_icon_1024.png --out "$ICONSET/icon_${sz}x${sz}@2x.png" >/dev/null
+        sips -z "$sz2" "$sz2" "$ICON_SRC" --out "$ICONSET/icon_${sz}x${sz}@2x.png" >/dev/null
     done
     iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/Recompetta.icns"
+    rm -rf "$ICON_TMP"
+else
+    echo "Warning: $ICON_SRC not found; packaging without app icon." >&2
 fi
 
 cat << 'EOF' > "$APP/Contents/Info.plist"
