@@ -44,6 +44,7 @@ add_executable(BayonettaMac
     runtime/src/icons_override.mm
     runtime/src/d3dx9_math.c
     runtime/src/d3d9_metal.mm
+    runtime/src/hrr_timing.cpp
 )
 
 target_include_directories(BayonettaMac PRIVATE

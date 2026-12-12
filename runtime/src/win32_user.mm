@@ -7,6 +7,7 @@
 #include <string.h>
 #include <math.h>
 #include "bayo_rt.h"
+#include "bayo_hrr.h"
 
 extern void bayo_input_process_sdl_event(const SDL_Event *ev);
 extern void bayo_input_poll_sdl(void);
@@ -20,6 +21,7 @@ int            g_win_height       = 1080;
 int            g_display_w        = 1920;
 int            g_display_h        = 1080;
 int            g_display_hz       = 60;
+int            g_display_hz_milli = 60000;
 float          g_display_scale    = 1.0f;
 bool           g_is_fullscreen    = true;
 bool           g_guest_borderless = true;
@@ -47,8 +49,10 @@ void bayo_probe_native_display(void) {
         g_display_w = (int)lroundf((float)dm->w * dens);
         g_display_h = (int)lroundf((float)dm->h * dens);
         g_display_hz = dm->refresh_rate > 0.0f ? (int)lroundf(dm->refresh_rate) : 60;
+        g_display_hz_milli = dm->refresh_rate > 0.0f ? (int)lroundf(dm->refresh_rate * 1000.0f) : 60000;
         g_display_scale = dens;
         g_display_probed = true;
+        bayo_hrr_set_display_hz(g_display_hz, g_display_hz_milli, -1);
     }
 }
 

@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "bayo_rt.h"
+#include "bayo_hrr.h"
 
 typedef enum BayoIconStyle {
     ICON_STYLE_AUTO = 0,
@@ -60,7 +61,8 @@ void bayo_update_window_title(void) {
     const char *mode_s = (g_icon_override == ICON_STYLE_AUTO) ? "Auto" : (g_icon_override == ICON_STYLE_PS5 ? "PS5" : "Xbox");
     const char *icon_s = (active == ICON_STYLE_PS5) ? "PS5 DualSense" : "Xbox";
     char title[256];
-    snprintf(title, sizeof(title), "Recompetta (Apple Silicon Metal) — Icons:%s [%s|F8] God:%s [F10] 1Hit:%s [F6] Hide:%s%s%s%s [F7]",
+    snprintf(title, sizeof(title), "Recompetta (Apple Silicon Metal) — FPS:%d%s [F2] Icons:%s [%s|F8] God:%s [F10] 1Hit:%s [F6] Hide:%s%s%s%s [F7]",
+             bayo_hrr_target_fps(), bayo_hrr_is_enabled() ? "" : "(Stock)",
              icon_s, mode_s, bayo_god_mode() ? "ON" : "OFF", bayo_hit_kill() ? "ON" : "OFF",
              bayo_d3d9_hidden_shader()[0] ? bayo_d3d9_hidden_shader() : "-",
              bayo_d3d9_force_white() ? " (white)" : "",
@@ -144,6 +146,11 @@ void bayo_input_process_sdl_event(const SDL_Event *ev) {
             }
             break;
         case SDL_EVENT_KEY_DOWN: {
+            /* F2 toggles Display FPS (HRR) vs Stock 60 FPS live! */
+            if (ev->key.scancode == SDL_SCANCODE_F2 && !ev->key.repeat) {
+                bayo_hrr_toggle();
+                bayo_update_window_title();
+            }
             /* F8 cycles controller icons live: Auto -> PS5 -> Xbox! */
             if (ev->key.scancode == SDL_SCANCODE_F8 && !ev->key.repeat) {
                 bayo_set_icon_style_override(((int)g_icon_override + 1) % 3);

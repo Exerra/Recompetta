@@ -16,10 +16,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <mach/mach_time.h>
 #include <mutex>
 #include <vector>
 #include <unordered_map>
 #include "bayo_rt.h"
+#include "bayo_hrr.h"
 #include "bayonetta_shaders_index.h"
 
 extern SDL_Window    *g_sdl_window;
@@ -29,6 +31,7 @@ extern int            g_win_height;
 extern int            g_display_w;
 extern int            g_display_h;
 extern int            g_display_hz;
+extern int            g_display_hz_milli;
 extern bool           g_is_fullscreen;
 extern bool           g_guest_borderless;
 extern bool           g_start_windowed;
@@ -334,8 +337,13 @@ struct D3D9Device {
     bool                       enc_dummy_bound;
     bool                       enc_vs_consts_clean;
     bool                       enc_ps_consts_clean;
-    bool                       enc_vs_had_override;
-    bool                       enc_ps_had_override;
+    D3D9Shader                *enc_vs_consts_shader;
+    D3D9Shader                *enc_ps_consts_shader;
+
+    u64                        stat_win_ns;
+    u64                        stat_prev_ns;
+    u64                        stat_max_ns;
+    u64                        stat_frames;
 
     std::mutex res_mtx;
     std::unordered_map<uint64_t, id<MTLRenderPipelineState>> pso_cache;
@@ -566,8 +574,8 @@ static void dev_ensure_encoder(D3D9Device *d) {
     d->enc_dummy_bound = false;
     d->enc_vs_consts_clean = false;
     d->enc_ps_consts_clean = false;
-    d->enc_vs_had_override = false;
-    d->enc_ps_had_override = false;
+    d->enc_vs_consts_shader = NULL;
+    d->enc_ps_consts_shader = NULL;
     [d->cur_enc setFrontFacingWinding:MTLWindingClockwise];
 }
 
@@ -1085,77 +1093,74 @@ static void dev_bind_draw_state(D3D9Device *d, u32 num_streams_used) {
         d->enc_dummy_bound = true;
     }
 
-    /* Bind constant buffers (skip redundant 4 KB uploads when unchanged within the same pass).
-     * IMPORTANT: Shader DEF/DEFI/DEFB constants override registers ONLY for that shader
-     * (D3D9 semantics) — never mutate d->vs_consts / d->ps_consts in-place! */
-    bool vs_has_def = d->cur_vs && (!d->cur_vs->def_c.empty() || !d->cur_vs->def_i.empty() || !d->cur_vs->def_b.empty());
-    bool ps_has_def = d->cur_ps && (!d->cur_ps->def_c.empty() || !d->cur_ps->def_i.empty() || !d->cur_ps->def_b.empty());
+    /* Bind constant buffers (skip redundant 4 KB uploads when unchanged within the same pass,
+     * including for shaders that carry DEF/DEFI/DEFB constants).
+     * IMPORTANT: Never mutate d->vs_consts / d->ps_consts in-place! */
     bool ndc_ovr = force_ndc(d);
-    bool vs_needs_override = (!d->cur_vs || vs_has_def || ndc_ovr);
-    bool ps_needs_override = (!d->cur_ps || ps_has_def);
-
-    if (vs_needs_override) {
-        BayoVSConsts vc = d->vs_consts;
-        if (!d->cur_vs) {
-            D3D9VertDecl *active_vd = d->cur_vdecl ? d->cur_vdecl : (d->cur_fvf ? &d->fvf_vdecl : NULL);
-            bool is_rhw = false;
-            if (active_vd) {
-                for (int i = 0; i < active_vd->count; i++) {
-                    if (active_vd->elems[i].usage == 9) is_rhw = true;
+    if (!d->cur_vs || ndc_ovr || !d->enc_vs_consts_clean || d->enc_vs_consts_shader != d->cur_vs) {
+        bool vs_has_def = d->cur_vs && (!d->cur_vs->def_c.empty() || !d->cur_vs->def_i.empty() || !d->cur_vs->def_b.empty());
+        if (!d->cur_vs || vs_has_def || ndc_ovr) {
+            BayoVSConsts vc = d->vs_consts;
+            if (!d->cur_vs) {
+                D3D9VertDecl *active_vd = d->cur_vdecl ? d->cur_vdecl : (d->cur_fvf ? &d->fvf_vdecl : NULL);
+                bool is_rhw = false;
+                if (active_vd) {
+                    for (int i = 0; i < active_vd->count; i++) {
+                        if (active_vd->elems[i].usage == 9) is_rhw = true;
+                    }
+                }
+                float lw = (float)(d->vp_w ? d->vp_w : (d->bb_req_w ? d->bb_req_w : rt_w));
+                float lh = (float)(d->vp_h ? d->vp_h : (d->bb_req_h ? d->bb_req_h : rt_h));
+                vc.c[255][0] = is_rhw ? 1.0f : 0.0f;
+                vc.c[255][1] = lw > 0 ? 2.0f / lw : 0.0f;
+                vc.c[255][2] = lh > 0 ? 2.0f / lh : 0.0f;
+                vc.c[255][3] = 0.0f;
+            } else {
+                for (auto &dc : d->cur_vs->def_c) if (dc.reg < 256) memcpy(vc.c[dc.reg], dc.v, 16);
+                for (auto &di : d->cur_vs->def_i) if (di.reg < 16) memcpy(vc.ci[di.reg], di.v, 16);
+                for (auto &db : d->cur_vs->def_b) if (db.first < 16) vc.cb[db.first] = (int)db.second;
+                if (ndc_ovr) {
+                    vc.c[24][0]=2.0f; vc.c[24][1]=0.0f; vc.c[24][2]=0.0f; vc.c[24][3]=-1.0f;
+                    vc.c[25][0]=0.0f; vc.c[25][1]=-2.0f; vc.c[25][2]=0.0f; vc.c[25][3]=1.0f;
+                    vc.c[26][0]=0.0f; vc.c[26][1]=0.0f; vc.c[26][2]=0.0f; vc.c[26][3]=0.0f;
+                    vc.c[27][0]=0.0f; vc.c[27][1]=0.0f; vc.c[27][2]=0.0f; vc.c[27][3]=1.0f;
                 }
             }
-            float lw = (float)(d->vp_w ? d->vp_w : (d->bb_req_w ? d->bb_req_w : rt_w));
-            float lh = (float)(d->vp_h ? d->vp_h : (d->bb_req_h ? d->bb_req_h : rt_h));
-            vc.c[255][0] = is_rhw ? 1.0f : 0.0f;
-            vc.c[255][1] = lw > 0 ? 2.0f / lw : 0.0f;
-            vc.c[255][2] = lh > 0 ? 2.0f / lh : 0.0f;
-            vc.c[255][3] = 0.0f;
+            [d->cur_enc setVertexBytes:&vc length:sizeof(vc) atIndex:15];
         } else {
-            for (auto &dc : d->cur_vs->def_c) if (dc.reg < 256) memcpy(vc.c[dc.reg], dc.v, 16);
-            for (auto &di : d->cur_vs->def_i) if (di.reg < 16) memcpy(vc.ci[di.reg], di.v, 16);
-            for (auto &db : d->cur_vs->def_b) if (db.first < 16) vc.cb[db.first] = (int)db.second;
-            if (ndc_ovr) {
-                vc.c[24][0]=2.0f; vc.c[24][1]=0.0f; vc.c[24][2]=0.0f; vc.c[24][3]=-1.0f;
-                vc.c[25][0]=0.0f; vc.c[25][1]=-2.0f; vc.c[25][2]=0.0f; vc.c[25][3]=1.0f;
-                vc.c[26][0]=0.0f; vc.c[26][1]=0.0f; vc.c[26][2]=0.0f; vc.c[26][3]=0.0f;
-                vc.c[27][0]=0.0f; vc.c[27][1]=0.0f; vc.c[27][2]=0.0f; vc.c[27][3]=1.0f;
-            }
+            [d->cur_enc setVertexBytes:&d->vs_consts length:sizeof(d->vs_consts) atIndex:15];
         }
-        [d->cur_enc setVertexBytes:&vc length:sizeof(vc) atIndex:15];
-        d->enc_vs_consts_clean = false;
-        d->enc_vs_had_override = true;
-    } else if (!d->enc_vs_consts_clean || d->enc_vs_had_override) {
-        [d->cur_enc setVertexBytes:&d->vs_consts length:sizeof(d->vs_consts) atIndex:15];
-        d->enc_vs_consts_clean = true;
-        d->enc_vs_had_override = false;
+        d->enc_vs_consts_clean = (d->cur_vs != NULL && !ndc_ovr);
+        d->enc_vs_consts_shader = d->cur_vs;
     }
 
-    if (ps_needs_override) {
-        BayoPSConsts pc = d->ps_consts;
-        if (!d->cur_ps) {
-            D3D9VertDecl *active_vd = d->cur_vdecl ? d->cur_vdecl : (d->cur_fvf ? &d->fvf_vdecl : NULL);
-            bool has_col = false;
-            if (active_vd) {
-                for (int i = 0; i < active_vd->count; i++) {
-                    if (active_vd->elems[i].usage == 10) has_col = true;
+    if (!d->cur_ps || !d->enc_ps_consts_clean || d->enc_ps_consts_shader != d->cur_ps) {
+        bool ps_has_def = d->cur_ps && (!d->cur_ps->def_c.empty() || !d->cur_ps->def_i.empty() || !d->cur_ps->def_b.empty());
+        if (!d->cur_ps || ps_has_def) {
+            BayoPSConsts pc = d->ps_consts;
+            if (!d->cur_ps) {
+                D3D9VertDecl *active_vd = d->cur_vdecl ? d->cur_vdecl : (d->cur_fvf ? &d->fvf_vdecl : NULL);
+                bool has_col = false;
+                if (active_vd) {
+                    for (int i = 0; i < active_vd->count; i++) {
+                        if (active_vd->elems[i].usage == 10) has_col = true;
+                    }
                 }
+                pc.c[223][0] = (d->cur_tex[0] && d->cur_tex[0]->mtl) ? 1.0f : 0.0f;
+                pc.c[223][1] = has_col ? 1.0f : 0.0f;
+                pc.c[223][2] = 0.0f;
+                pc.c[223][3] = 0.0f;
+            } else {
+                for (auto &dc : d->cur_ps->def_c) if (dc.reg < 224) memcpy(pc.c[dc.reg], dc.v, 16);
+                for (auto &di : d->cur_ps->def_i) if (di.reg < 16) memcpy(pc.ci[di.reg], di.v, 16);
+                for (auto &db : d->cur_ps->def_b) if (db.first < 16) pc.cb[db.first] = (int)db.second;
             }
-            pc.c[223][0] = (d->cur_tex[0] && d->cur_tex[0]->mtl) ? 1.0f : 0.0f;
-            pc.c[223][1] = has_col ? 1.0f : 0.0f;
-            pc.c[223][2] = 0.0f;
-            pc.c[223][3] = 0.0f;
+            [d->cur_enc setFragmentBytes:&pc length:sizeof(pc) atIndex:15];
         } else {
-            for (auto &dc : d->cur_ps->def_c) if (dc.reg < 224) memcpy(pc.c[dc.reg], dc.v, 16);
-            for (auto &di : d->cur_ps->def_i) if (di.reg < 16) memcpy(pc.ci[di.reg], di.v, 16);
-            for (auto &db : d->cur_ps->def_b) if (db.first < 16) pc.cb[db.first] = (int)db.second;
+            [d->cur_enc setFragmentBytes:&d->ps_consts length:sizeof(d->ps_consts) atIndex:15];
         }
-        [d->cur_enc setFragmentBytes:&pc length:sizeof(pc) atIndex:15];
-        d->enc_ps_consts_clean = false;
-        d->enc_ps_had_override = true;
-    } else if (!d->enc_ps_consts_clean || d->enc_ps_had_override) {
-        [d->cur_enc setFragmentBytes:&d->ps_consts length:sizeof(d->ps_consts) atIndex:15];
-        d->enc_ps_consts_clean = true;
-        d->enc_ps_had_override = false;
+        d->enc_ps_consts_clean = (d->cur_ps != NULL);
+        d->enc_ps_consts_shader = d->cur_ps;
     }
 
     /* Bind fragment textures & samplers (0..15) — skip unchanged slots & skip icon mutex for non-icon textures */
@@ -1234,23 +1239,43 @@ static void c_ok32(XCtx *c, void *u)  { (void)u; ret_stdcall(c, 0, 32); }
 static void c_ok36(XCtx *c, void *u)  { (void)u; ret_stdcall(c, 0, 36); }
 static void c_ok40(XCtx *c, void *u)  { (void)u; ret_stdcall(c, 0, 40); }
 
-static D3D9Buf *lookup_buf(u32 va) {
-    if (!g_dev) return NULL;
-    std::lock_guard<std::mutex> lk(g_dev->res_mtx);
-    auto it = g_dev->bufs.find(va);
-    return (it != g_dev->bufs.end()) ? it->second : NULL;
+/* Lock-free O(1) COM object lookup: each 16-byte COM stub stores
+ * [0..3] vtable, [4..7] type magic, [8..15] native 64-bit pointer.
+ * Eliminates ~30,000 mutex locks + unordered_map lookups per cutscene frame! */
+#define COM_MAGIC_BUF   0x42554639u
+#define COM_MAGIC_SURF  0x53524639u
+#define COM_MAGIC_TEX   0x54455839u
+#define COM_MAGIC_VDECL 0x56444339u
+#define COM_MAGIC_SHAD  0x53484439u
+
+static inline void com_stamp_ptr(u32 va, u32 magic, void *ptr) {
+    M32(va + 4u) = magic;
+    M64(va + 8u) = (u64)(uintptr_t)ptr;
 }
-static D3D9Surface *lookup_surf(u32 va) {
-    if (!g_dev) return NULL;
-    std::lock_guard<std::mutex> lk(g_dev->res_mtx);
-    auto it = g_dev->surfaces.find(va);
-    return (it != g_dev->surfaces.end()) ? it->second : NULL;
+static inline D3D9Buf *lookup_buf(u32 va) {
+    if (va >= BAYO_COM_BASE && va < BAYO_COM_THUNK && M32(va + 4u) == COM_MAGIC_BUF)
+        return (D3D9Buf *)(uintptr_t)M64(va + 8u);
+    return NULL;
 }
-static D3D9Texture *lookup_tex(u32 va) {
-    if (!g_dev) return NULL;
-    std::lock_guard<std::mutex> lk(g_dev->res_mtx);
-    auto it = g_dev->textures.find(va);
-    return (it != g_dev->textures.end()) ? it->second : NULL;
+static inline D3D9Surface *lookup_surf(u32 va) {
+    if (va >= BAYO_COM_BASE && va < BAYO_COM_THUNK && M32(va + 4u) == COM_MAGIC_SURF)
+        return (D3D9Surface *)(uintptr_t)M64(va + 8u);
+    return NULL;
+}
+static inline D3D9Texture *lookup_tex(u32 va) {
+    if (va >= BAYO_COM_BASE && va < BAYO_COM_THUNK && M32(va + 4u) == COM_MAGIC_TEX)
+        return (D3D9Texture *)(uintptr_t)M64(va + 8u);
+    return NULL;
+}
+static inline D3D9VertDecl *lookup_vdecl(u32 va) {
+    if (va >= BAYO_COM_BASE && va < BAYO_COM_THUNK && M32(va + 4u) == COM_MAGIC_VDECL)
+        return (D3D9VertDecl *)(uintptr_t)M64(va + 8u);
+    return NULL;
+}
+static inline D3D9Shader *lookup_shader(u32 va) {
+    if (va >= BAYO_COM_BASE && va < BAYO_COM_THUNK && M32(va + 4u) == COM_MAGIC_SHAD)
+        return (D3D9Shader *)(uintptr_t)M64(va + 8u);
+    return NULL;
 }
 
 /* Vertex/Index Buffer methods (shared vtable) */
@@ -1306,6 +1331,7 @@ static u32 make_buf_com(D3D9Device *d, u32 size, u32 fmt, u32 usage) {
         g_vt_buf = bayo_create_com_vtable(vt, 14, NULL, "IDirect3DBuffer9");
     }
     b->guest_va = bayo_alloc_com(16); M32(b->guest_va) = g_vt_buf;
+    com_stamp_ptr(b->guest_va, COM_MAGIC_BUF, b);
     d->bufs[b->guest_va] = b;
     return b->guest_va;
 }
@@ -1427,6 +1453,7 @@ static D3D9Surface *make_surface_com(D3D9Device *d, u32 w, u32 h, u32 fmt, id<MT
         g_vt_surf = bayo_create_com_vtable(vt, 18, NULL, "IDirect3DSurface9");
     }
     s->guest_va = bayo_alloc_com(16); M32(s->guest_va) = g_vt_surf;
+    com_stamp_ptr(s->guest_va, COM_MAGIC_SURF, s);
     d->surfaces[s->guest_va] = s;
     return s;
 }
@@ -1601,6 +1628,7 @@ static D3D9Texture *create_texture_obj(D3D9Device *d, u32 w, u32 h, u32 levels, 
         v = g_vt_tex;
     }
     t->guest_va = bayo_alloc_com(16); M32(t->guest_va) = v;
+    com_stamp_ptr(t->guest_va, COM_MAGIC_TEX, t);
     d->textures[t->guest_va] = t;
     return t;
 }
@@ -1899,6 +1927,37 @@ static void save_texture_png(D3D9Device *d, id<MTLTexture> tex, const char *path
     CGColorSpaceRelease(cs);
 }
 
+static u64 d3d9_now_ns(void) {
+    static mach_timebase_info_data_t tb = {0, 0};
+    if (!tb.denom) mach_timebase_info(&tb);
+    return mach_absolute_time() * tb.numer / tb.denom;
+}
+
+static void dev_log_frame_stats(D3D9Device *d, const char *tag) {
+    u64 now = d3d9_now_ns();
+    if (d->stat_prev_ns) {
+        u64 dt = now - d->stat_prev_ns;
+        if (dt > d->stat_max_ns) d->stat_max_ns = dt;
+    } else {
+        d->stat_win_ns = now;
+    }
+    d->stat_prev_ns = now;
+    d->stat_frames++;
+    u64 log_every = bayo_hrr_target_fps() > 60 ? 120u : 60u;
+    if (d->frame_count <= 5 || (d->frame_count % log_every) == 0) {
+        double win_s = (now > d->stat_win_ns) ? (double)(now - d->stat_win_ns) / 1e9 : 0.0;
+        double fps = (win_s > 0.01 && d->stat_frames > 0) ? ((double)d->stat_frames / win_s) : 0.0;
+        double max_ms = (double)d->stat_max_ns / 1e6;
+        fprintf(stderr, "[d3d9] %s #%llu (%.1f FPS, max=%.1fms, %llu draws, %zu PSOs, hrr=%s)\n",
+                tag, (unsigned long long)d->frame_count, fps, max_ms,
+                (unsigned long long)d->draw_calls_frame, d->pso_cache.size(),
+                bayo_hrr_is_native() ? "native" : (bayo_hrr_is_enabled() ? "paced" : "off"));
+        d->stat_win_ns = now;
+        d->stat_max_ns = 0;
+        d->stat_frames = 0;
+    }
+}
+
 static void dev_Present(XCtx *c, void *u) {
     D3D9Device *d = (D3D9Device *)u;
     dev_end_encoder(d);
@@ -1937,10 +1996,8 @@ static void dev_Present(XCtx *c, void *u) {
         g_dump_target_frame = d->frame_count;
         fprintf(stderr, "[d3d9] === F9 FRAME #%llu DUMP BEGIN ===\n", (unsigned long long)d->frame_count);
     }
-    if (d->frame_count <= 5 || (d->frame_count % 60) == 0) {
-        fprintf(stderr, "[d3d9] Frame #%llu presented (%llu draw calls, %zu PSOs)\n",
-                (unsigned long long)d->frame_count, (unsigned long long)d->draw_calls_frame, d->pso_cache.size());
-    }
+    bayo_hrr_pace_frame();
+    dev_log_frame_stats(d, "Frame");
     d->draw_calls_frame = 0;
     if ([NSThread isMainThread]) bayo_pump_sdl_events();
     ret_stdcall(c, 0, 20);
@@ -1953,12 +2010,12 @@ static void dev_PresentEx(XCtx *c, void *u) {
     else if (d->cur_cmd) { [d->cur_cmd commit]; }
     d->cur_cmd = nil; d->cur_drawable = nil;
     d->bb_cleared_this_frame = false;
+    d->ring_idx = (d->ring_idx + 1) % 3;
+    d->ring_off = 0;
     d->frame_count++;
     g_bayo_frame_count = d->frame_count;
-    if (d->frame_count <= 5 || (d->frame_count % 60) == 0) {
-        fprintf(stderr, "[d3d9] PresentEx Frame #%llu (%llu draw calls, %zu PSOs)\n",
-                (unsigned long long)d->frame_count, (unsigned long long)d->draw_calls_frame, d->pso_cache.size());
-    }
+    bayo_hrr_pace_frame();
+    dev_log_frame_stats(d, "PresentEx Frame");
     d->draw_calls_frame = 0;
     if ([NSThread isMainThread]) bayo_pump_sdl_events();
     ret_stdcall(c, 0, 24);
@@ -2066,7 +2123,10 @@ static void dev_SetRenderTarget(XCtx *c, void *u) {
     u32 idx = g_arg(c, 1), surf_va = g_arg(c, 2);
     if (idx < 4) {
         D3D9Surface *s = lookup_surf(surf_va);
-        d->cur_rt[idx] = s;
+        if (d->cur_rt[idx] != s) {
+            d->cur_rt[idx] = s;
+            d->pass_dirty = true;
+        }
         if (idx == 0 && s) {
             /* D3D9 spec: SetRenderTarget(0, pRT) resets the viewport to the full render target dimensions */
             u32 w = (s->is_backbuffer && d->bb_req_w) ? d->bb_req_w : (s->w >> s->level);
@@ -2076,7 +2136,6 @@ static void dev_SetRenderTarget(XCtx *c, void *u) {
             d->vp_x = 0; d->vp_y = 0; d->vp_w = w; d->vp_h = h;
             d->vp_minz = 0.0f; d->vp_maxz = 1.0f;
         }
-        d->pass_dirty = true;
     }
     ret_stdcall(c, 0, 12);
 }
@@ -2089,8 +2148,11 @@ static void dev_GetRenderTarget(XCtx *c, void *u) {
 static void dev_SetDepthStencilSurface(XCtx *c, void *u) {
     D3D9Device *d = (D3D9Device *)u;
     u32 surf_va = g_arg(c, 1);
-    d->cur_ds = lookup_surf(surf_va);
-    d->pass_dirty = true;
+    D3D9Surface *s = lookup_surf(surf_va);
+    if (d->cur_ds != s) {
+        d->cur_ds = s;
+        d->pass_dirty = true;
+    }
     ret_stdcall(c, 0, 8);
 }
 static void dev_GetDepthStencilSurface(XCtx *c, void *u) {
@@ -2221,6 +2283,7 @@ static void dev_CreateVertexDeclaration(XCtx *c, void *u) {
             g_vt_vdecl = bayo_create_com_vtable(vt, 6, NULL, "IDirect3DVertexDeclaration9");
         }
         vd->guest_va = bayo_alloc_com(16); M32(vd->guest_va) = g_vt_vdecl;
+        com_stamp_ptr(vd->guest_va, COM_MAGIC_VDECL, vd);
         d->decls[vd->guest_va] = vd;
     }
     if (ppDecl) M32(ppDecl) = vd->guest_va;
@@ -2251,9 +2314,7 @@ static void dev_SetFVF(XCtx *c, void *u) {
 
 static void dev_SetVertexDeclaration(XCtx *c, void *u) {
     D3D9Device *d = (D3D9Device *)u;
-    std::lock_guard<std::mutex> lk(d->res_mtx);
-    auto it = d->decls.find(g_arg(c, 1));
-    d->cur_vdecl = (it != d->decls.end()) ? it->second : NULL;
+    d->cur_vdecl = lookup_vdecl(g_arg(c, 1));
     ret_stdcall(c, 0, 8);
 }
 
@@ -2331,6 +2392,7 @@ static D3D9Shader *create_shader_obj(D3D9Device *d, u32 bc_va, bool is_ps) {
         vt_slot = bayo_create_com_vtable(vt, 6, NULL, is_ps ? "IDirect3DPixelShader9" : "IDirect3DVertexShader9");
     }
     sh->guest_va = bayo_alloc_com(16); M32(sh->guest_va) = vt_slot;
+    com_stamp_ptr(sh->guest_va, COM_MAGIC_SHAD, sh);
     d->shaders[sh->guest_va] = sh;
     return sh;
 }
@@ -2344,9 +2406,7 @@ static void dev_SetVertexShader(XCtx *c, void *u) {
     D3D9Device *d = (D3D9Device *)u;
     u32 va = g_arg(c, 1);
     if ((d->cur_vs ? d->cur_vs->guest_va : 0u) != va) {
-        std::lock_guard<std::mutex> lk(d->res_mtx);
-        auto it = d->shaders.find(va);
-        d->cur_vs = (it != d->shaders.end()) ? it->second : NULL;
+        d->cur_vs = lookup_shader(va);
     }
     ret_stdcall(c, 0, 8);
 }
@@ -2359,9 +2419,7 @@ static void dev_SetPixelShader(XCtx *c, void *u) {
     D3D9Device *d = (D3D9Device *)u;
     u32 va = g_arg(c, 1);
     if ((d->cur_ps ? d->cur_ps->guest_va : 0u) != va) {
-        std::lock_guard<std::mutex> lk(d->res_mtx);
-        auto it = d->shaders.find(va);
-        d->cur_ps = (it != d->shaders.end()) ? it->second : NULL;
+        d->cur_ps = lookup_shader(va);
     }
     ret_stdcall(c, 0, 8);
 }
@@ -3064,7 +3122,7 @@ static const std::vector<BayoDispMode> &bayo_get_display_modes(void) {
         if (w < 640 || h < 480) return;
         if (g_display_w > 0 && g_display_h > 0 && ((int)w > g_display_w || (int)h > g_display_h)) return;
         for (const auto &m : modes) if (m.w == w && m.h == h) return;
-        modes.push_back({ w, h, 60u });
+        modes.push_back({ w, h, (u32)(g_display_hz > 0 ? g_display_hz : 60) });
     };
 
     /* 1. Exact native Mac Retina display resolution first! */
@@ -3137,6 +3195,8 @@ static void dev_apply_present_params(D3D9Device *d, u32 pp_va, bool is_reset) {
             d->layer.drawableSize = CGSizeMake((CGFloat)g_win_width, (CGFloat)g_win_height);
         }
     }
+    bayo_hrr_set_display_hz(g_display_hz, g_display_hz_milli, (interval != 0x80000000u) ? 1 : 0);
+    if (is_reset) bayo_hrr_restart_pacing();
     d->bb_req_w = req_w;
     d->bb_req_h = req_h;
     if (d->backbuffer) {
@@ -3160,7 +3220,7 @@ static void dev_GetDisplayMode(XCtx *c, void *u) {
     /* (this, iSwapChain, pMode[16 bytes]) = 12 bytes */
     (void)u; u32 out = g_arg(c, 2);
     bayo_probe_native_display();
-    if (out) { M32(out + 0) = (u32)g_display_w; M32(out + 4) = (u32)g_display_h; M32(out + 8) = 60; M32(out + 12) = D3DFMT_X8R8G8B8; }
+    if (out) { M32(out + 0) = (u32)g_display_w; M32(out + 4) = (u32)g_display_h; M32(out + 8) = (u32)(g_display_hz > 0 ? g_display_hz : 60); M32(out + 12) = D3DFMT_X8R8G8B8; }
     ret_stdcall(c, 0, 12);
 }
 static void dev_GetDisplayModeEx(XCtx *c, void *u) {
@@ -3169,7 +3229,7 @@ static void dev_GetDisplayModeEx(XCtx *c, void *u) {
     bayo_probe_native_display();
     if (out) {
         M32(out + 0) = 24; M32(out + 4) = (u32)g_display_w; M32(out + 8) = (u32)g_display_h;
-        M32(out + 12) = 60; M32(out + 16) = D3DFMT_X8R8G8B8; M32(out + 20) = 1;
+        M32(out + 12) = (u32)(g_display_hz > 0 ? g_display_hz : 60); M32(out + 16) = D3DFMT_X8R8G8B8; M32(out + 20) = 1;
     }
     if (rot) M32(rot) = 1;
     ret_stdcall(c, 0, 16);
@@ -3202,7 +3262,7 @@ static void d3d9_EnumAdapterModes(XCtx *c, void *u) {
 static void d3d9_GetAdapterDisplayMode(XCtx *c, void *u) {
     (void)u; u32 out = g_arg(c, 2);
     bayo_probe_native_display();
-    if (out) { M32(out) = (u32)g_display_w; M32(out + 4) = (u32)g_display_h; M32(out + 8) = 60; M32(out + 12) = D3DFMT_X8R8G8B8; }
+    if (out) { M32(out) = (u32)g_display_w; M32(out + 4) = (u32)g_display_h; M32(out + 8) = (u32)(g_display_hz > 0 ? g_display_hz : 60); M32(out + 12) = D3DFMT_X8R8G8B8; }
     ret_stdcall(c, 0, 12);
 }
 static void d3d9_CheckDeviceMultiSampleType(XCtx *c, void *u) {

@@ -10,6 +10,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "bayo_rt.h"
+#include "bayo_hrr.h"
 
 extern void bayo_set_icon_style_override(int mode);
 extern void bayo_set_start_windowed(bool windowed);
@@ -162,6 +163,12 @@ int main(int argc, char **argv) {
                 bayo_set_icon_style_override(1);
             } else if (strcmp(argv[i], "--icons=auto") == 0) {
                 bayo_set_icon_style_override(0);
+            } else if (strcmp(argv[i], "--fps=auto") == 0) {
+                bayo_hrr_set_target_fps(0);
+            } else if (strncmp(argv[i], "--fps=", 6) == 0) {
+                bayo_hrr_set_target_fps(atoi(argv[i] + 6));
+            } else if (strcmp(argv[i], "--no-hrr") == 0) {
+                bayo_hrr_set_requested(0);
             }
         }
 

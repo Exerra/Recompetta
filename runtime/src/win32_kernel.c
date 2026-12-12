@@ -882,14 +882,33 @@ static void k32_GetLocalTime(XCtx *c) {
 }
 static void k32_Sleep(XCtx *c) {
     u32 ms = g_arg(c, 0);
-    if (ms == 0) sched_yield();
-    else usleep((useconds_t)ms * 1000u);
+    if (ms == 0) {
+        sched_yield();
+    } else if (ms <= 50) {
+        /* Precision wake via mach_wait_until to avoid macOS usleep timer coalescing spikes */
+        static mach_timebase_info_data_t tb = {0, 0};
+        if (!tb.denom) mach_timebase_info(&tb);
+        u64 ns = (u64)ms * 1000000ull;
+        u64 dt = ns * tb.denom / tb.numer;
+        mach_wait_until(mach_absolute_time() + dt);
+    } else {
+        usleep((useconds_t)ms * 1000u);
+    }
     ret_stdcall(c, 0, 4);
 }
 static void k32_SleepEx(XCtx *c) {
     u32 ms = g_arg(c, 0);
-    if (ms == 0) sched_yield();
-    else usleep((useconds_t)ms * 1000u);
+    if (ms == 0) {
+        sched_yield();
+    } else if (ms <= 50) {
+        static mach_timebase_info_data_t tb = {0, 0};
+        if (!tb.denom) mach_timebase_info(&tb);
+        u64 ns = (u64)ms * 1000000ull;
+        u64 dt = ns * tb.denom / tb.numer;
+        mach_wait_until(mach_absolute_time() + dt);
+    } else {
+        usleep((useconds_t)ms * 1000u);
+    }
     ret_stdcall(c, 0, 8);
 }
 
