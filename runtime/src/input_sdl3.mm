@@ -8,6 +8,7 @@
 #include <string.h>
 #include "bayo_rt.h"
 #include "bayo_hrr.h"
+#include "bayo_overlay.h"
 
 typedef enum BayoIconStyle {
     ICON_STYLE_AUTO = 0,
@@ -25,16 +26,28 @@ static u8            g_mouse_btns[4];
 static volatile int  g_god_mode = -1;   /* -1 = not initialised (env/default) */
 static volatile int  g_hit_kill = -1;
 
+void bayo_update_window_title(void);
+
 /* Read by the recompiled game code (patched at xf_008ba080 / 0x8bcba7). */
 extern "C" int bayo_god_mode(void) {
     if (g_god_mode < 0) g_god_mode = getenv("BAYO_GOD_MODE") ? 1 : 0;
     return g_god_mode;
+}
+extern "C" void bayo_set_god_mode(int enabled) {
+    g_god_mode = enabled ? 1 : 0;
+    fprintf(stderr, "[cheat] God mode %s\n", g_god_mode ? "ON" : "OFF");
+    bayo_update_window_title();
 }
 
 /* Read by the recompiled game code (patched at 0x4572b2). */
 extern "C" int bayo_hit_kill(void) {
     if (g_hit_kill < 0) g_hit_kill = getenv("BAYO_HIT_KILL") ? 1 : 0;
     return g_hit_kill;
+}
+extern "C" void bayo_set_hit_kill(int enabled) {
+    g_hit_kill = enabled ? 1 : 0;
+    fprintf(stderr, "[cheat] Hit kill %s\n", g_hit_kill ? "ON" : "OFF");
+    bayo_update_window_title();
 }
 
 extern "C" void bayo_d3d9_cycle_hide_shader(void);
@@ -61,15 +74,14 @@ void bayo_update_window_title(void) {
     const char *mode_s = (g_icon_override == ICON_STYLE_AUTO) ? "Auto" : (g_icon_override == ICON_STYLE_PS5 ? "PS5" : "Xbox");
     const char *icon_s = (active == ICON_STYLE_PS5) ? "PS5 DualSense" : "Xbox";
     char title[256];
-    snprintf(title, sizeof(title), "Recompetta (Apple Silicon Metal) — FPS:%d%s [F2] Icons:%s [%s|F8] God:%s [F10] 1Hit:%s [F6] Hide:%s%s%s%s [F7]",
+    snprintf(title, sizeof(title), "Recompetta — [F1 Settings] FPS:%d%s [F2] Icons:%s [%s|F8] God:%s [F10] 1Hit:%s [F6]",
              bayo_hrr_target_fps(), bayo_hrr_is_enabled() ? "" : "(Stock)",
-             icon_s, mode_s, bayo_god_mode() ? "ON" : "OFF", bayo_hit_kill() ? "ON" : "OFF",
-             bayo_d3d9_hidden_shader()[0] ? bayo_d3d9_hidden_shader() : "-",
-             bayo_d3d9_force_white() ? " (white)" : "",
-             bayo_d3d9_force_ndc() ? " (ndc)" : "",
-             bayo_d3d9_force_opaque() ? " (opaque)" : "");
+             icon_s, mode_s, bayo_god_mode() ? "ON" : "OFF", bayo_hit_kill() ? "ON" : "OFF");
     SDL_SetWindowTitle(g_sdl_window, title);
 }
+
+int bayo_get_icon_style_override(void) { return (int)g_icon_override; }
+int bayo_get_detected_icon_style(void) { return (int)g_detected_style; }
 
 void bayo_set_icon_style_override(int mode) {
     if (mode >= 0 && mode <= 2) {
@@ -132,28 +144,42 @@ static u8 sdl_scancode_to_dik(SDL_Scancode sc) {
 }
 
 void bayo_input_process_sdl_event(const SDL_Event *ev) {
+    if (ev->type == SDL_EVENT_GAMEPAD_ADDED) {
+        if (!g_gamepad) {
+            g_gamepad = SDL_OpenGamepad(ev->gdevice.which);
+            detect_gamepad_type(g_gamepad);
+            bayo_overlay_mark_dirty();
+        }
+        return;
+    }
+    if (ev->type == SDL_EVENT_GAMEPAD_REMOVED) {
+        if (g_gamepad && SDL_GetGamepadID(g_gamepad) == ev->gdevice.which) {
+            SDL_CloseGamepad(g_gamepad);
+            g_gamepad = NULL;
+            bayo_overlay_mark_dirty();
+        }
+        return;
+    }
+    if (bayo_overlay_handle_sdl_event(ev)) {
+        memset(g_di_keys, 0, sizeof(g_di_keys));
+        memset(g_mouse_btns, 0, sizeof(g_mouse_btns));
+        g_mouse_dx = g_mouse_dy = g_mouse_wheel = 0;
+        return;
+    }
     switch (ev->type) {
-        case SDL_EVENT_GAMEPAD_ADDED:
-            if (!g_gamepad) {
-                g_gamepad = SDL_OpenGamepad(ev->gdevice.which);
-                detect_gamepad_type(g_gamepad);
-            }
-            break;
-        case SDL_EVENT_GAMEPAD_REMOVED:
-            if (g_gamepad && SDL_GetGamepadID(g_gamepad) == ev->gdevice.which) {
-                SDL_CloseGamepad(g_gamepad);
-                g_gamepad = NULL;
-            }
-            break;
         case SDL_EVENT_KEY_DOWN: {
             /* F2 toggles Display FPS (HRR) vs Stock 60 FPS live! */
             if (ev->key.scancode == SDL_SCANCODE_F2 && !ev->key.repeat) {
                 bayo_hrr_toggle();
+                bayo_config_save();
+                bayo_overlay_mark_dirty();
                 bayo_update_window_title();
             }
             /* F8 cycles controller icons live: Auto -> PS5 -> Xbox! */
             if (ev->key.scancode == SDL_SCANCODE_F8 && !ev->key.repeat) {
                 bayo_set_icon_style_override(((int)g_icon_override + 1) % 3);
+                bayo_config_save();
+                bayo_overlay_mark_dirty();
             }
             /* F9 dumps one full frame of D3D9 draw calls + screenshot for live debugging */
             if (ev->key.scancode == SDL_SCANCODE_F9 && !ev->key.repeat) {
@@ -161,15 +187,15 @@ void bayo_input_process_sdl_event(const SDL_Event *ev) {
             }
             /* F10 toggles god mode (infinite health) */
             if (ev->key.scancode == SDL_SCANCODE_F10 && !ev->key.repeat) {
-                g_god_mode = (bayo_god_mode() == 0) ? 1 : 0;
-                fprintf(stderr, "[cheat] God mode %s\n", g_god_mode ? "ON" : "OFF");
-                bayo_update_window_title();
+                bayo_set_god_mode(bayo_god_mode() ? 0 : 1);
+                bayo_config_save();
+                bayo_overlay_mark_dirty();
             }
             /* F6 toggles one-hit kills */
             if (ev->key.scancode == SDL_SCANCODE_F6 && !ev->key.repeat) {
-                g_hit_kill = (bayo_hit_kill() == 0) ? 1 : 0;
-                fprintf(stderr, "[cheat] Hit kill %s\n", g_hit_kill ? "ON" : "OFF");
-                bayo_update_window_title();
+                bayo_set_hit_kill(bayo_hit_kill() ? 0 : 1);
+                bayo_config_save();
+                bayo_overlay_mark_dirty();
             }
             /* F7 cycles which effect shader is hidden (graphics debugging) */
             if (ev->key.scancode == SDL_SCANCODE_F7 && !ev->key.repeat) {
@@ -227,6 +253,7 @@ void bayo_input_poll_sdl(void) {
         }
         SDL_free(ids);
     }
+    bayo_overlay_poll_gamepad(g_gamepad);
 }
 
 /* ============================================================================
@@ -244,7 +271,7 @@ static void xinp_GetState(XCtx *c) {
     u16 btns = 0;
     s16 lx = 0, ly = 0, rx = 0, ry = 0;
     u8 lt = 0, rt = 0;
-    if (g_gamepad) {
+    if (g_gamepad && !bayo_overlay_input_blocked()) {
         if (SDL_GetGamepadButton(g_gamepad, SDL_GAMEPAD_BUTTON_DPAD_UP))        btns |= 0x0001;
         if (SDL_GetGamepadButton(g_gamepad, SDL_GAMEPAD_BUTTON_DPAD_DOWN))      btns |= 0x0002;
         if (SDL_GetGamepadButton(g_gamepad, SDL_GAMEPAD_BUTTON_DPAD_LEFT))      btns |= 0x0004;
@@ -319,7 +346,9 @@ static void didevice_GetDeviceState(XCtx *c, void *u) {
     u32 cb = g_arg(c, 1), data_va = g_arg(c, 2);
     if (data_va && cb) {
         memset(gptr(data_va), 0, cb);
-        if (kind == 1 && cb >= 256) {
+        if (bayo_overlay_input_blocked()) {
+            g_mouse_dx = g_mouse_dy = g_mouse_wheel = 0;
+        } else if (kind == 1 && cb >= 256) {
             memcpy(gptr(data_va), g_di_keys, 256);
         } else if (kind == 2 && cb >= 16) {
             M32(data_va + 0)  = (u32)(s32)g_mouse_dx; g_mouse_dx = 0;

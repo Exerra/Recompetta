@@ -8,6 +8,7 @@
 #include <math.h>
 #include "bayo_rt.h"
 #include "bayo_hrr.h"
+#include "bayo_overlay.h"
 
 extern void bayo_input_process_sdl_event(const SDL_Event *ev);
 extern void bayo_input_poll_sdl(void);
@@ -158,14 +159,18 @@ void bayo_pump_sdl_events(void) {
                 if (alt_enter || cmd_ctrl_f || f11) {
                     bayo_apply_window_mode(!g_is_fullscreen, g_is_fullscreen ? (int)(g_display_w * 0.75) : g_display_w,
                                            g_is_fullscreen ? (int)(g_display_h * 0.75) : g_display_h);
+                    bayo_config_save();
+                    bayo_overlay_mark_dirty();
                     push_win_msg(0x0005u /* WM_SIZE */, 0, ((u32)g_win_height << 16) | (u32)g_win_width);
                     break;
                 }
+                if (bayo_overlay_input_blocked()) break;
                 u32 vk = sdl_key_to_vk(ev.key.scancode);
                 if (vk) push_win_msg(0x0100u /* WM_KEYDOWN */, vk, 1);
                 break;
             }
             case SDL_EVENT_KEY_UP: {
+                if (bayo_overlay_input_blocked()) break;
                 u32 vk = sdl_key_to_vk(ev.key.scancode);
                 if (vk) push_win_msg(0x0101u /* WM_KEYUP */, vk, 0xC0000001u);
                 break;

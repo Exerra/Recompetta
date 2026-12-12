@@ -22,6 +22,7 @@
 #include <unordered_map>
 #include "bayo_rt.h"
 #include "bayo_hrr.h"
+#include "bayo_overlay.h"
 #include "bayonetta_shaders_index.h"
 
 extern SDL_Window    *g_sdl_window;
@@ -1948,6 +1949,7 @@ static void dev_log_frame_stats(D3D9Device *d, const char *tag) {
         double win_s = (now > d->stat_win_ns) ? (double)(now - d->stat_win_ns) / 1e9 : 0.0;
         double fps = (win_s > 0.01 && d->stat_frames > 0) ? ((double)d->stat_frames / win_s) : 0.0;
         double max_ms = (double)d->stat_max_ns / 1e6;
+        if (fps > 0.5) bayo_overlay_set_live_fps(fps);
         fprintf(stderr, "[d3d9] %s #%llu (%.1f FPS, max=%.1fms, %llu draws, %zu PSOs, hrr=%s)\n",
                 tag, (unsigned long long)d->frame_count, fps, max_ms,
                 (unsigned long long)d->draw_calls_frame, d->pso_cache.size(),
@@ -1966,6 +1968,9 @@ static void dev_Present(XCtx *c, void *u) {
     bool do_ss = do_f9 || (ss_path && (d->frame_count == 500 || d->frame_count == 660 || d->frame_count == 820 || trace_this_frame(d)));
     id<MTLTexture> ss_tex = do_ss && d->cur_drawable ? d->cur_drawable.texture : nil;
     if (d->cur_cmd && d->cur_drawable) {
+        if (bayo_overlay_is_open()) {
+            bayo_overlay_render(d->dev, d->cur_cmd, d->cur_drawable.texture, d->blit_vs, d->blit_ps, d->default_sampler);
+        }
         [d->cur_cmd presentDrawable:d->cur_drawable];
         [d->cur_cmd commit];
         if (do_ss) [d->cur_cmd waitUntilCompleted];
@@ -2006,7 +2011,13 @@ static void dev_PresentEx(XCtx *c, void *u) {
     /* PresentEx has 1 extra arg (dwFlags) -> 24 bytes */
     D3D9Device *d = (D3D9Device *)u;
     dev_end_encoder(d);
-    if (d->cur_cmd && d->cur_drawable) { [d->cur_cmd presentDrawable:d->cur_drawable]; [d->cur_cmd commit]; }
+    if (d->cur_cmd && d->cur_drawable) {
+        if (bayo_overlay_is_open()) {
+            bayo_overlay_render(d->dev, d->cur_cmd, d->cur_drawable.texture, d->blit_vs, d->blit_ps, d->default_sampler);
+        }
+        [d->cur_cmd presentDrawable:d->cur_drawable];
+        [d->cur_cmd commit];
+    }
     else if (d->cur_cmd) { [d->cur_cmd commit]; }
     d->cur_cmd = nil; d->cur_drawable = nil;
     d->bb_cleared_this_frame = false;

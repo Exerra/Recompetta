@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include "bayo_rt.h"
 #include "bayo_hrr.h"
+#include "bayo_overlay.h"
 
 extern void bayo_set_icon_style_override(int mode);
 extern void bayo_set_start_windowed(bool windowed);
@@ -135,6 +136,9 @@ int main(int argc, char **argv) {
             snprintf(g_save_dir, sizeof(g_save_dir), "./saves");
         }
         mkdir(g_save_dir, 0755);
+
+        /* Load persistent user settings (recompetta.ini) before CLI/env overrides */
+        bayo_config_load();
 
         bool game_dir_set = false, force_setup = false;
         const char *env_gd = getenv("BAYO_GAME_DIR");
