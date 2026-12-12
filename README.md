@@ -65,6 +65,22 @@ GameFile/
 
 `GameFile/` is git-ignored and is never modified by the build or by the port.
 
+### Getting the files with DepotDownloader
+
+If you own Bayonetta on Steam you can fetch the files without the Steam client
+using [DepotDownloader](https://github.com/SteamRE/DepotDownloader):
+
+```sh
+brew install steamre/tools/depotdownloader
+DepotDownloader -app 460790 -depot 460792 -username <your-steam-username> -remember-password -dir GameFile
+```
+
+- Replace `<your-steam-username>` with your own Steam account name; you will be
+  prompted for your password (and a Steam Guard code if enabled).
+- Only download content you actually own. Drop `-depot 460792` to download every
+  depot of the app.
+- The result is a `GameFile/` folder with `Bayonetta.exe` and `data/` in it.
+
 ## 3. Get the recompiler
 
 The static recompiler ([XRC](https://github.com/ps4star/XRC)) is not vendored:
