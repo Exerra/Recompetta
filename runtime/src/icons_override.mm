@@ -94,6 +94,31 @@ static id<MTLTexture> load_png_as_mtl_texture(id<MTLDevice> dev, const char *rel
     return tex;
 }
 
+extern "C" bool bayo_icons_has_override_for_hash(id<MTLDevice> dev, uint64_t tex_hash, uint32_t w, uint32_t h) {
+    if (!tex_hash) return false;
+    std::lock_guard<std::mutex> lock(icon_cache_mutex());
+    auto &entry = g_icon_cache[tex_hash];
+    if (!entry.checked) {
+        entry.checked = true;
+        if (g_log_ui_hashes && w >= 64 && h >= 64) {
+            fprintf(stderr, "[icons] UI/tex candidate hash=%016llx (%ux%u)\n",
+                    (unsigned long long)tex_hash, w, h);
+        }
+        char ps5_path[512], xbox_path[512];
+        snprintf(ps5_path,  sizeof(ps5_path),  "assets/icons/ps5/%016llx.png",  (unsigned long long)tex_hash);
+        snprintf(xbox_path, sizeof(xbox_path), "assets/icons/xbox/%016llx.png", (unsigned long long)tex_hash);
+        entry.ps5_tex  = load_png_as_mtl_texture(dev, ps5_path);
+        entry.xbox_tex = load_png_as_mtl_texture(dev, xbox_path);
+        if (entry.ps5_tex) {
+            fprintf(stderr, "[icons] Loaded PS5 DualSense icon override for %016llx\n", (unsigned long long)tex_hash);
+        }
+        if (entry.xbox_tex) {
+            fprintf(stderr, "[icons] Loaded Xbox icon override for %016llx\n", (unsigned long long)tex_hash);
+        }
+    }
+    return (entry.ps5_tex != nil) || (entry.xbox_tex != nil);
+}
+
 id<MTLTexture> bayo_icons_maybe_override(id<MTLDevice> dev, uint64_t tex_hash, uint32_t w, uint32_t h, id<MTLTexture> orig_tex) {
     if (!tex_hash || !orig_tex) return orig_tex;
 
