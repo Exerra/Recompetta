@@ -4,6 +4,13 @@ A native Apple Silicon port of **Bayonetta** (Steam, App ID `460790`), built by 
 recompilation of the original 32-bit x86 `Bayonetta.exe` into C, with a hand-written
 macOS runtime:
 
+> **Status: early work in progress.** This is a playable but incomplete port - it boots,
+> runs the game, renders through Metal and reads/writes saves, but full parity with the
+> original PC release is still a long way off. Several effects and shaders are still
+> being fixed, some engine dispatch paths are incomplete, save interoperability needs
+> verification, and crashes or visual glitches should be expected. Contributions and
+> bug reports are welcome; see the open issues for the current list.
+
 - **Rendering:** Direct3D 9Ex → Apple Metal (all 568 SM3.0 shaders AOT-compiled to Metal)
 - **Audio:** WASAPI → CoreAudio (CRI AtomEx BGM/SFX)
 - **Input:** XInput/DirectInput → SDL3 (keyboard, mouse, Xbox and DualSense controllers)
