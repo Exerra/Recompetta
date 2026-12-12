@@ -273,6 +273,7 @@ def translate_shader(blob: bytes, is_ps: bool, fn_name: str):
         # Vertex shader signature
         lines.append(f"vertex BayoVSOut {fn_name}(")
         lines.append("    BayoVSIn in [[stage_in]],")
+        lines.append("    constant float4 &d3d9_half_px [[buffer(13)]],")
         lines.append("    constant BayoVSConsts &u [[buffer(15)]],")
         # VS samplers (if texldl used)
         if samplers:
@@ -394,9 +395,9 @@ def translate_shader(blob: bytes, is_ps: bool, fn_name: str):
         elif op == 90: # dp2add
             s1, s2, s3 = src_expr(*ops[1]), src_expr(*ops[2]), src_expr(*ops[3])
             lines.append(emit_assign(ops[0][0], f"float4(dot(({s1}).xy, ({s2}).xy) + ({s3}).x)"))
-        elif op == 65: # texkill
-            s = src_expr(*ops[0])
-            lines.append(f"    if (any(({s}).xyz < float3(0.0f))) discard_fragment();")
+        elif op == 65: # texkill (SM3.0: discard if any component x,y,z,w < 0; no swizzle)
+            s = src_expr(*ops[0], swz_override="xyzw")
+            lines.append(f"    if (any({s} < float4(0.0f))) discard_fragment();")
         elif op == 66: # texld (2D / Cube / 3D, plus texldp if control bit 16 == 1, texldb if 2)
             coord = src_expr(*ops[1])
             srn = reg_num(ops[2][0])
@@ -447,7 +448,9 @@ def translate_shader(blob: bytes, is_ps: bool, fn_name: str):
         pos_emitted = False
         for rn, (u, ui) in sorted(vs_outputs.items()):
             if u == 0 and ui == 0:
-                # D3D9 NDC Z is already [0, 1] (matches Metal!), Y is +up (matches Metal!)
+                # D3D9 NDC Z is already [0, 1] (matches Metal!), Y is +up (matches Metal!).
+                # Compensate for D3D9 integer pixel centers (0..W-1) vs Metal half-integer centers (0.5..W-0.5).
+                lines.append(f"    o{rn}.xy += o{rn}.w * d3d9_half_px.xy;")
                 lines.append(f"    out.pos = o{rn};")
                 pos_emitted = True
             else:
@@ -549,15 +552,20 @@ struct BayoPSConsts {
 };
 
 // Built-in fixed-function / fallback passthrough shaders for screen quads & UI
-vertex BayoVSOut bayo_ff_vs(BayoVSIn in [[stage_in]], constant BayoVSConsts &u [[buffer(15)]]) {
+vertex BayoVSOut bayo_ff_vs(
+    BayoVSIn in [[stage_in]],
+    constant float4 &d3d9_half_px [[buffer(13)]],
+    constant BayoVSConsts &u [[buffer(15)]]
+) {
     BayoVSOut out = {};
-    // Pre-transformed RHW or clip-space quad (u.c[0].xy = inv viewport size when RHW mode)
+    // Pre-transformed RHW or clip-space quad (u.c[255].yz = 2 / viewport size when RHW mode)
     float4 p = in.a0;
     if (u.c[255].x > 0.5f) {
         out.pos = float4(p.x * u.c[255].y - 1.0f, 1.0f - p.y * u.c[255].z, p.z, 1.0f);
     } else {
         out.pos = p;
     }
+    out.pos.xy += out.pos.w * d3d9_half_px.xy;
     out.v0  = in.a9;
     out.v12 = in.a7;
     return out;
@@ -602,10 +610,15 @@ static inline float4 bayo_mul_mat(float4 v, constant float4 *m) {
 }
 
 // HwShaderPF.fx (flat polygon / full-screen fade & tint overlay: c54=ViewProj, c58=World, c62=MatrialColor)
-vertex BayoVSOut fx_pf_vs(BayoVSIn in [[stage_in]], constant BayoVSConsts &u [[buffer(15)]]) {
+vertex BayoVSOut fx_pf_vs(
+    BayoVSIn in [[stage_in]],
+    constant float4 &d3d9_half_px [[buffer(13)]],
+    constant BayoVSConsts &u [[buffer(15)]]
+) {
     BayoVSOut out = {};
     float4 wp = bayo_mul_mat(in.a0, &u.c[58]);
     out.pos   = bayo_mul_mat(wp, &u.c[54]);
+    out.pos.xy += out.pos.w * d3d9_half_px.xy;
     return out;
 }
 
@@ -616,11 +629,16 @@ fragment BayoPSOut fx_pf_ps(BayoVSOut in [[stage_in]], constant BayoPSConsts &u 
 }
 
 // HwShaderPFV.fx (flat polygon with barycentric wireframe outline: c54=ViewProj, c58=World, c62=MatrialColor, c63=OutLineColor)
-vertex BayoVSOut fx_pfv_vs(BayoVSIn in [[stage_in]], constant BayoVSConsts &u [[buffer(15)]]) {
+vertex BayoVSOut fx_pfv_vs(
+    BayoVSIn in [[stage_in]],
+    constant float4 &d3d9_half_px [[buffer(13)]],
+    constant BayoVSConsts &u [[buffer(15)]]
+) {
     BayoVSOut out = {};
     float4 tp = float4(in.a0.xyz, 1.0f);
     float4 wp = bayo_mul_mat(tp, &u.c[58]);
     out.pos   = bayo_mul_mat(wp, &u.c[54]);
+    out.pos.xy += out.pos.w * d3d9_half_px.xy;
     out.v1    = out.pos;
     if (in.a0.w > 1.5f)      out.v0 = float4(0.0f, 0.0f, 1.0f, 1.0f);
     else if (in.a0.w > 0.5f) out.v0 = float4(0.0f, 1.0f, 0.0f, 1.0f);
@@ -644,10 +662,15 @@ fragment BayoPSOut fx_pfv_ps(BayoVSOut in [[stage_in]], constant BayoPSConsts &u
 }
 
 // HwShaderPFT.fx (textured flat polygon: c54=ViewProj, c58=World, c62=MatrialColor, s0=g_Sampler0)
-vertex BayoVSOut fx_pft_vs(BayoVSIn in [[stage_in]], constant BayoVSConsts &u [[buffer(15)]]) {
+vertex BayoVSOut fx_pft_vs(
+    BayoVSIn in [[stage_in]],
+    constant float4 &d3d9_half_px [[buffer(13)]],
+    constant BayoVSConsts &u [[buffer(15)]]
+) {
     BayoVSOut out = {};
     float4 wp = bayo_mul_mat(in.a0, &u.c[58]);
     out.pos   = bayo_mul_mat(wp, &u.c[54]);
+    out.pos.xy += out.pos.w * d3d9_half_px.xy;
     out.v0    = in.a9;
     return out;
 }
@@ -664,10 +687,15 @@ fragment BayoPSOut fx_pft_ps(
 }
 
 // HwShaderCharacter.fx (textured glyph/font quad: c54=ViewProj, c58=World, c62=MatrialColor, c63=UVPos)
-vertex BayoVSOut fx_char_vs(BayoVSIn in [[stage_in]], constant BayoVSConsts &u [[buffer(15)]]) {
+vertex BayoVSOut fx_char_vs(
+    BayoVSIn in [[stage_in]],
+    constant float4 &d3d9_half_px [[buffer(13)]],
+    constant BayoVSConsts &u [[buffer(15)]]
+) {
     BayoVSOut out = {};
     float4 wp = bayo_mul_mat(in.a0, &u.c[58]);
     out.pos   = bayo_mul_mat(wp, &u.c[54]);
+    out.pos.xy += out.pos.w * d3d9_half_px.xy;
     out.v0    = float4(u.c[63].x + u.c[63].z * in.a0.x, u.c[63].y + u.c[63].w * in.a0.y, 0.0f, 1.0f);
     return out;
 }

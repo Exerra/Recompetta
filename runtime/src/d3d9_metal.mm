@@ -1031,6 +1031,17 @@ static void dev_bind_draw_state(D3D9Device *d, u32 num_streams_used) {
     if (vp.height <= 0) vp.height = rt_h;
     if (!d->enc_vp_valid || memcmp(&vp, &d->enc_vp, sizeof(vp)) != 0) {
         [d->cur_enc setViewport:vp];
+        /* D3D9 pixel centers are at integers (0..W-1); Metal's are at half-integers (0.5..W-0.5).
+         * Shifting clip-space XY by (+0.999/vp.w, -0.999/vp.h) * w aligns D3D9-offset quads (such as
+         * 32x32 environment lighting cubemaps using -1.03125..+0.96875) so column W-1 & row H-1 are
+         * covered instead of staying black, while keeping un-offset [-1, 1] quads safe from float
+         * rounding dropping column 0 / row 0 under Metal's top-left fill rule. */
+        float half_px[4] = {
+            vp.width  > 0.0 ? ( 0.999f / (float)vp.width)  : 0.0f,
+            vp.height > 0.0 ? (-0.999f / (float)vp.height) : 0.0f,
+            0.0f, 0.0f
+        };
+        [d->cur_enc setVertexBytes:half_px length:sizeof(half_px) atIndex:13];
         d->enc_vp = vp;
         d->enc_vp_valid = true;
     }
