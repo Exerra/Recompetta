@@ -177,12 +177,15 @@ int main(int argc, char **argv) {
 
         /* Always mirror stderr into a log file (in addition to the terminal):
          * Finder launches have no terminal at all, and a crash's last lines are
-         * exactly what we need for debugging. */
+         * exactly what we need for debugging. Rotate previous log to bayo.prev.log
+         * so bayo.log does not grow unboundedly across sessions. */
         {
             int pfd[2];
-            char logp[1200];
+            char logp[1200], prevp[1200];
             snprintf(logp, sizeof(logp), "%s/bayo.log", g_save_dir);
-            g_log_fd = open(logp, O_WRONLY | O_CREAT | O_APPEND, 0644);
+            snprintf(prevp, sizeof(prevp), "%s/bayo.prev.log", g_save_dir);
+            rename(logp, prevp);
+            g_log_fd = open(logp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
             if (g_log_fd >= 0 && pipe(pfd) == 0) {
                 g_orig_stderr = dup(2);
                 dup2(pfd[1], 2);

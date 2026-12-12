@@ -1019,7 +1019,11 @@ static void k32_TerminateProcess(XCtx *c) { exit((int)g_arg(c, 1)); }
 static void k32_SetUnhandledExceptionFilter(XCtx *c) { ret_stdcall(c, 0, 4); }
 static void k32_UnhandledExceptionFilter(XCtx *c) { ret_stdcall(c, 0, 4); }
 static void k32_RaiseException(XCtx *c) {
-    fprintf(stderr, "[k32] RaiseException(code=0x%08x flags=0x%08x)\n", g_arg(c, 0), g_arg(c, 1));
+    u32 code = g_arg(c, 0), flags = g_arg(c, 1);
+    /* 0x406D1388 is the benign MSVC SetThreadName debugger notification exception */
+    if (code != 0x406D1388u) {
+        fprintf(stderr, "[k32] RaiseException(code=0x%08x flags=0x%08x)\n", code, flags);
+    }
     ret_stdcall(c, 0, 16);
 }
 static void k32_FormatMessageA(XCtx *c) { ret_stdcall(c, 0, 28); }

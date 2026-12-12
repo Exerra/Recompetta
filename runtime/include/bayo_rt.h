@@ -97,6 +97,7 @@ u32   bayo_alloc_thread_stack(u32 *out_base, u32 *out_top);
 
 /* Call a guest function from host C/ObjC++ code (e.g. WndProc, thread entry, qsort comparator) */
 u32   bayo_call_guest_stdcall(XCtx *parent, u32 func_va, int nargs, const u32 *args);
+u32   bayo_call_guest_thiscall(XCtx *parent, u32 this_va, u32 func_va, int nargs, const u32 *args);
 u32   bayo_call_guest_cdecl(XCtx *parent, u32 func_va, int nargs, const u32 *args);
 
 /* PE32 loader & import registration */

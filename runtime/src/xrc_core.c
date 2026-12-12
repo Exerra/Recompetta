@@ -534,6 +534,29 @@ u32 bayo_call_guest_stdcall(XCtx *parent, u32 func_va, int nargs, const u32 *arg
     return ctx.eax;
 }
 
+u32 bayo_call_guest_thiscall(XCtx *parent, u32 this_va, u32 func_va, int nargs, const u32 *args) {
+    XCtx ctx;
+    if (parent) {
+        ctx = *parent;
+    } else {
+        memset(&ctx, 0, sizeof(ctx));
+        u32 sb = 0, st = 0;
+        bayo_alloc_thread_stack(&sb, &st);
+        ctx.esp = st - 64u;
+        ctx.fcw = 0x037fu;
+        ctx.mxcsr = 0x1f80u;
+    }
+    ctx.ecx = this_va;
+    for (int i = nargs - 1; i >= 0; i--) {
+        ctx.esp -= 4u;
+        M32(ctx.esp) = args[i];
+    }
+    ctx.esp -= 4u;
+    M32(ctx.esp) = BAYO_TRAMP_RET;
+    xrc_dispatch(&ctx, func_va);
+    return ctx.eax;
+}
+
 u32 bayo_call_guest_cdecl(XCtx *parent, u32 func_va, int nargs, const u32 *args) {
     u32 saved_esp = parent ? parent->esp : 0;
     u32 res = bayo_call_guest_stdcall(parent, func_va, nargs, args);

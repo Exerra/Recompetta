@@ -730,7 +730,11 @@ static MTLSamplerAddressMode d3d9_addr_to_mtl(u32 a) {
     }
 }
 
-static id<MTLSamplerState> dev_get_sampler(D3D9Device *d, int stage) {
+static bool mtl_fmt_is_32f(MTLPixelFormat pf) {
+    return pf == MTLPixelFormatR32Float || pf == MTLPixelFormatRG32Float || pf == MTLPixelFormatRGBA32Float;
+}
+
+static id<MTLSamplerState> dev_get_sampler(D3D9Device *d, int stage, id<MTLTexture> tex) {
     u32 u = d->samp[stage][1]; /* D3DSAMP_ADDRESSU */
     u32 v = d->samp[stage][2]; /* D3DSAMP_ADDRESSV */
     u32 w = d->samp[stage][3]; /* D3DSAMP_ADDRESSW */
@@ -738,17 +742,29 @@ static id<MTLSamplerState> dev_get_sampler(D3D9Device *d, int stage) {
     u32 min = d->samp[stage][6]; /* MINFILTER */
     u32 mip = d->samp[stage][7]; /* MIPFILTER */
     u32 aniso = d->samp[stage][10]; /* MAXANISOTROPY */
-    uint64_t key = (u & 7) | ((v & 7) << 3) | ((w & 7) << 6) | ((mag & 7) << 9) | ((min & 7) << 12) | ((mip & 7) << 15) | ((uint64_t)(aniso & 31) << 18);
+    /* Apple Silicon Metal cannot linearly filter 32-bit float textures (R32F/RG32F/RGBA32F).
+     * D3D9 also defaults MAG/MIN filters to POINT (1) and NONE (0) means no linear filtering. */
+    bool force_point = (tex && mtl_fmt_is_32f(tex.pixelFormat));
+    bool mag_lin = !force_point && (mag >= 2);
+    bool min_lin = !force_point && (min >= 2);
+    u32 mip_mode = (mip == 0) ? 0u : ((force_point || mip == 1) ? 1u : 2u);
+    u32 max_aniso = (!force_point && aniso > 1 && aniso <= 16) ? aniso : 1u;
+    uint64_t key = (u & 7) | ((v & 7) << 3) | ((w & 7) << 6)
+                 | ((uint64_t)(mag_lin ? 1 : 0) << 9)
+                 | ((uint64_t)(min_lin ? 1 : 0) << 10)
+                 | ((uint64_t)(mip_mode & 3) << 11)
+                 | ((uint64_t)(max_aniso & 31) << 13);
     auto it = d->sampler_cache.find(key);
     if (it != d->sampler_cache.end()) return it->second;
     MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new];
     sd.sAddressMode = d3d9_addr_to_mtl(u);
     sd.tAddressMode = d3d9_addr_to_mtl(v);
     sd.rAddressMode = d3d9_addr_to_mtl(w);
-    sd.magFilter = (mag == 1) ? MTLSamplerMinMagFilterNearest : MTLSamplerMinMagFilterLinear;
-    sd.minFilter = (min == 1) ? MTLSamplerMinMagFilterNearest : MTLSamplerMinMagFilterLinear;
-    sd.mipFilter = (mip == 0) ? MTLSamplerMipFilterNotMipmapped : (mip == 1 ? MTLSamplerMipFilterNearest : MTLSamplerMipFilterLinear);
-    sd.maxAnisotropy = (aniso > 1 && aniso <= 16) ? aniso : 1;
+    sd.magFilter = mag_lin ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
+    sd.minFilter = min_lin ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
+    sd.mipFilter = (mip_mode == 0) ? MTLSamplerMipFilterNotMipmapped
+                 : (mip_mode == 1 ? MTLSamplerMipFilterNearest : MTLSamplerMipFilterLinear);
+    sd.maxAnisotropy = max_aniso;
     id<MTLSamplerState> ss = [d->dev newSamplerStateWithDescriptor:sd];
     d->sampler_cache[key] = ss;
     return ss;
@@ -879,7 +895,7 @@ static void dev_bind_draw_state(D3D9Device *d, u32 num_streams_used) {
                 d->vp_x, d->vp_y, d->vp_w, d->vp_h,
                 d->cur_tex[0], d->cur_tex[0] ? d->cur_tex[0]->w : 0, d->cur_tex[0] ? d->cur_tex[0]->h : 0,
                 d->cur_tex[0] ? d->cur_tex[0]->fmt : 0);
-        if (d->cur_tex[0] && d->cur_tex[0]->mtl) {
+        if (d->cur_tex[0] && d->cur_tex[0]->mtl && getenv("BAYO_DUMP_TEX")) {
             static std::unordered_map<u32, bool> dumped;
             static uint64_t dumped_frame = UINT64_MAX;
             if (dumped_frame != d->frame_count) { dumped.clear(); dumped_frame = d->frame_count; }
@@ -979,61 +995,68 @@ static void dev_bind_draw_state(D3D9Device *d, u32 num_streams_used) {
     /* Dummy constant buffer at index 14 for any missing D3D9 vertex attributes */
     [d->cur_enc setVertexBuffer:d->dummy_attr_buf offset:0 atIndex:14];
 
-    /* Shader DEF constants override application-set registers (D3D9 semantics) */
-    if (d->cur_vs) {
-        for (auto &dc : d->cur_vs->def_c) if (dc.reg < 256) memcpy(d->vs_consts.c[dc.reg], dc.v, 16);
-        for (auto &di : d->cur_vs->def_i) if (di.reg < 16) memcpy(d->vs_consts.ci[di.reg], di.v, 16);
-        for (auto &db : d->cur_vs->def_b) if (db.first < 16) d->vs_consts.cb[db.first] = (int)db.second;
-    }
-    if (d->cur_ps) {
-        for (auto &dc : d->cur_ps->def_c) if (dc.reg < 224) memcpy(d->ps_consts.c[dc.reg], dc.v, 16);
-        for (auto &di : d->cur_ps->def_i) if (di.reg < 16) memcpy(d->ps_consts.ci[di.reg], di.v, 16);
-        for (auto &db : d->cur_ps->def_b) if (db.first < 16) d->ps_consts.cb[db.first] = (int)db.second;
-    }
+    /* Bind constant buffers.
+     * IMPORTANT: Shader DEF/DEFI/DEFB constants override registers ONLY for that shader
+     * (D3D9 semantics) — never mutate d->vs_consts / d->ps_consts in-place, or a shader's
+     * `def c4/c5` (e.g. modelshaderblursrcweight.vso) permanently clobbers the camera
+     * view/projection matrices uploaded once per frame for all subsequent shaders! */
+    bool vs_has_def = d->cur_vs && (!d->cur_vs->def_c.empty() || !d->cur_vs->def_i.empty() || !d->cur_vs->def_b.empty());
+    bool ps_has_def = d->cur_ps && (!d->cur_ps->def_c.empty() || !d->cur_ps->def_i.empty() || !d->cur_ps->def_b.empty());
+    bool ndc_ovr = force_ndc(d);
 
-    /* Bind constant buffers (populate fixed-function metadata when cur_vs/cur_ps is NULL) */
-    if (!d->cur_vs || !d->cur_ps) {
-        D3D9VertDecl *active_vd = d->cur_vdecl ? d->cur_vdecl : (d->cur_fvf ? &d->fvf_vdecl : NULL);
-        bool is_rhw = false, has_col = false;
-        if (active_vd) {
-            for (int i = 0; i < active_vd->count; i++) {
-                if (active_vd->elems[i].usage == 9) is_rhw = true;
-                if (active_vd->elems[i].usage == 10) has_col = true;
-            }
-        }
+    if (!d->cur_vs || vs_has_def || ndc_ovr) {
+        BayoVSConsts vc = d->vs_consts;
         if (!d->cur_vs) {
-            BayoVSConsts vc = d->vs_consts;
+            D3D9VertDecl *active_vd = d->cur_vdecl ? d->cur_vdecl : (d->cur_fvf ? &d->fvf_vdecl : NULL);
+            bool is_rhw = false;
+            if (active_vd) {
+                for (int i = 0; i < active_vd->count; i++) {
+                    if (active_vd->elems[i].usage == 9) is_rhw = true;
+                }
+            }
             float lw = (float)(d->vp_w ? d->vp_w : (d->bb_req_w ? d->bb_req_w : rt_w));
             float lh = (float)(d->vp_h ? d->vp_h : (d->bb_req_h ? d->bb_req_h : rt_h));
             vc.c[255][0] = is_rhw ? 1.0f : 0.0f;
             vc.c[255][1] = lw > 0 ? 2.0f / lw : 0.0f;
             vc.c[255][2] = lh > 0 ? 2.0f / lh : 0.0f;
             vc.c[255][3] = 0.0f;
-            [d->cur_enc setVertexBytes:&vc length:sizeof(vc) atIndex:15];
-        } else if (force_ndc(d)) {
-            /* Debug: treat the shader output as [0,1] screen space by forcing
-             * c24..27 to a plain NDC transform for this draw only. */
-            BayoVSConsts vc = d->vs_consts;
-            vc.c[24][0]=2.0f; vc.c[24][1]=0.0f; vc.c[24][2]=0.0f; vc.c[24][3]=-1.0f;
-            vc.c[25][0]=0.0f; vc.c[25][1]=-2.0f; vc.c[25][2]=0.0f; vc.c[25][3]=1.0f;
-            vc.c[26][0]=0.0f; vc.c[26][1]=0.0f; vc.c[26][2]=0.0f; vc.c[26][3]=0.0f;
-            vc.c[27][0]=0.0f; vc.c[27][1]=0.0f; vc.c[27][2]=0.0f; vc.c[27][3]=1.0f;
-            [d->cur_enc setVertexBytes:&vc length:sizeof(vc) atIndex:15];
         } else {
-            [d->cur_enc setVertexBytes:&d->vs_consts length:sizeof(d->vs_consts) atIndex:15];
+            for (auto &dc : d->cur_vs->def_c) if (dc.reg < 256) memcpy(vc.c[dc.reg], dc.v, 16);
+            for (auto &di : d->cur_vs->def_i) if (di.reg < 16) memcpy(vc.ci[di.reg], di.v, 16);
+            for (auto &db : d->cur_vs->def_b) if (db.first < 16) vc.cb[db.first] = (int)db.second;
+            if (ndc_ovr) {
+                vc.c[24][0]=2.0f; vc.c[24][1]=0.0f; vc.c[24][2]=0.0f; vc.c[24][3]=-1.0f;
+                vc.c[25][0]=0.0f; vc.c[25][1]=-2.0f; vc.c[25][2]=0.0f; vc.c[25][3]=1.0f;
+                vc.c[26][0]=0.0f; vc.c[26][1]=0.0f; vc.c[26][2]=0.0f; vc.c[26][3]=0.0f;
+                vc.c[27][0]=0.0f; vc.c[27][1]=0.0f; vc.c[27][2]=0.0f; vc.c[27][3]=1.0f;
+            }
         }
+        [d->cur_enc setVertexBytes:&vc length:sizeof(vc) atIndex:15];
+    } else {
+        [d->cur_enc setVertexBytes:&d->vs_consts length:sizeof(d->vs_consts) atIndex:15];
+    }
+
+    if (!d->cur_ps || ps_has_def) {
+        BayoPSConsts pc = d->ps_consts;
         if (!d->cur_ps) {
-            BayoPSConsts pc = d->ps_consts;
+            D3D9VertDecl *active_vd = d->cur_vdecl ? d->cur_vdecl : (d->cur_fvf ? &d->fvf_vdecl : NULL);
+            bool has_col = false;
+            if (active_vd) {
+                for (int i = 0; i < active_vd->count; i++) {
+                    if (active_vd->elems[i].usage == 10) has_col = true;
+                }
+            }
             pc.c[223][0] = (d->cur_tex[0] && d->cur_tex[0]->mtl) ? 1.0f : 0.0f;
             pc.c[223][1] = has_col ? 1.0f : 0.0f;
             pc.c[223][2] = 0.0f;
             pc.c[223][3] = 0.0f;
-            [d->cur_enc setFragmentBytes:&pc length:sizeof(pc) atIndex:15];
         } else {
-            [d->cur_enc setFragmentBytes:&d->ps_consts length:sizeof(d->ps_consts) atIndex:15];
+            for (auto &dc : d->cur_ps->def_c) if (dc.reg < 224) memcpy(pc.c[dc.reg], dc.v, 16);
+            for (auto &di : d->cur_ps->def_i) if (di.reg < 16) memcpy(pc.ci[di.reg], di.v, 16);
+            for (auto &db : d->cur_ps->def_b) if (db.first < 16) pc.cb[db.first] = (int)db.second;
         }
+        [d->cur_enc setFragmentBytes:&pc length:sizeof(pc) atIndex:15];
     } else {
-        [d->cur_enc setVertexBytes:&d->vs_consts length:sizeof(d->vs_consts) atIndex:15];
         [d->cur_enc setFragmentBytes:&d->ps_consts length:sizeof(d->ps_consts) atIndex:15];
     }
 
@@ -1050,14 +1073,13 @@ static void dev_bind_draw_state(D3D9Device *d, u32 num_streams_used) {
             }
         }
         [d->cur_enc setFragmentTexture:t atIndex:i];
-        [d->cur_enc setFragmentSamplerState:dev_get_sampler(d, i) atIndex:i];
+        [d->cur_enc setFragmentSamplerState:dev_get_sampler(d, i, t) atIndex:i];
     }
     /* Also bind vertex textures (0..3 -> slots 16..19) */
     for (int i = 0; i < 4; i++) {
-        if (d->cur_tex[16 + i] && d->cur_tex[16 + i]->mtl) {
-            [d->cur_enc setVertexTexture:d->cur_tex[16 + i]->mtl atIndex:i];
-            [d->cur_enc setVertexSamplerState:dev_get_sampler(d, 16 + i) atIndex:i];
-        }
+        id<MTLTexture> vt = (d->cur_tex[16 + i] && d->cur_tex[16 + i]->mtl) ? d->cur_tex[16 + i]->mtl : d->dummy_white_tex;
+        [d->cur_enc setVertexTexture:vt atIndex:i];
+        [d->cur_enc setVertexSamplerState:dev_get_sampler(d, 16 + i, vt) atIndex:i];
     }
 }
 
@@ -1401,6 +1423,10 @@ static D3D9Texture *create_texture_obj(D3D9Device *d, u32 w, u32 h, u32 levels, 
     if (!w) w = 1; if (!h) h = 1;
     u32 max_lvls = 1;
     for (u32 mw = w, mh = h; mw > 1 || mh > 1; mw = (mw > 1 ? mw >> 1 : 1), mh = (mh > 1 ? mh >> 1 : 1)) max_lvls++;
+    /* D3D9: DYNAMIC textures without AUTOGENMIPMAP have only 1 level (prevents uninitialized mip1 reads on VTF bone textures). */
+    if (levels == 0 && (usage & 0x200u /* D3DUSAGE_DYNAMIC */) && !(usage & 0x400u /* D3DUSAGE_AUTOGENMIPMAP */)) {
+        levels = 1;
+    }
     if (levels == 0 || levels > max_lvls) levels = max_lvls;
 
     MTLTextureDescriptor *td = [MTLTextureDescriptor new];
@@ -2018,7 +2044,8 @@ static void dev_SetTexture(XCtx *c, void *u) {
 static void dev_SetSamplerState(XCtx *c, void *u) {
     D3D9Device *d = (D3D9Device *)u;
     u32 s = g_arg(c, 1), t = g_arg(c, 2), v = g_arg(c, 3);
-    if (s < 20 && t < 16) d->samp[s][t] = v;
+    u32 slot = (s >= 257 && s <= 260) ? (16 + s - 257) : s;
+    if (slot < 20 && t < 16) d->samp[slot][t] = v;
     ret_stdcall(c, 0, 16);
 }
 static void dev_SetScissorRect(XCtx *c, void *u) {
@@ -3116,6 +3143,16 @@ static D3D9Device *create_metal_d3d9_device(void) {
     sd.tAddressMode = MTLSamplerAddressModeRepeat;
     d->default_sampler = [d->dev newSamplerStateWithDescriptor:sd];
 
+    /* Default sampler states (D3D9 spec: WRAP, POINT, POINT, MIP=NONE, ANISO=1) */
+    for (int s = 0; s < 20; s++) {
+        d->samp[s][1] = 1; /* ADDRESSU = WRAP */
+        d->samp[s][2] = 1; /* ADDRESSV = WRAP */
+        d->samp[s][3] = 1; /* ADDRESSW = WRAP */
+        d->samp[s][5] = 1; /* MAGFILTER = POINT */
+        d->samp[s][6] = 1; /* MINFILTER = POINT */
+        d->samp[s][7] = 0; /* MIPFILTER = NONE */
+        d->samp[s][10] = 1; /* MAXANISOTROPY = 1 */
+    }
     /* Default render states */
     d->rs[7]   = 1;    /* D3DRS_ZENABLE */
     d->rs[14]  = 1;    /* D3DRS_ZWRITEENABLE */
