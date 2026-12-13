@@ -20,12 +20,15 @@ constexpr u32 SYSTEM_DATA_MAGIC = 0x20090217u; /* Loaded cGameData header magic 
 constexpr u32 VA_CAM_MANAGER         = 0x05B29050u;
 constexpr u32 VA_CAM_GET_ACTIVE_FN   = 0x00AAA2C0u; /* thiscall(0x5b29050) -> cCamera* */
 constexpr u32 VA_CAM_REBUILD_PROJ_FN = 0x00AAB900u; /* thiscall(cCamera*) */
+constexpr u32 VA_FLAG_GRAPHIC        = 0x051ADE54u; /* PlatinumGames GRAPHIC flags */
+constexpr u32 FLAG_GRAPHIC_NO_HUD    = 0x00000004u; /* GRAPHIC_NO_DISP_HUD */
 
 std::atomic<int>  g_dof_mode{ BAYO_DOF_AUTO };
 std::atomic<int>  g_shadow_filter{ BAYO_SHADOW_SHARP };
 std::atomic<bool> g_rt_scale_dirty{ false };
 std::atomic<bool> g_skip_intro{ true };
 std::atomic<int>  g_fov_deg{ 0 }; /* 0 = Game Default, else 45..90 */
+std::atomic<bool> g_hide_hud{ false };
 
 static inline bool is_valid_guest_ptr(u32 va) {
     return va >= 0x00400000u && va < 0x7F000000u && (va & 3u) == 0u;
@@ -101,11 +104,31 @@ static void apply_camera_fov(XCtx *c) {
     }
 }
 
+static void apply_hide_hud(void) {
+    if (!xrc_mem) return;
+    static bool hud_forced = false;
+    static bool hud_was_set = false;
+    if (g_hide_hud.load(std::memory_order_relaxed)) {
+        u32 f = M32(VA_FLAG_GRAPHIC);
+        if (!hud_forced) {
+            hud_was_set = (f & FLAG_GRAPHIC_NO_HUD) != 0u;
+            hud_forced = true;
+        }
+        M32(VA_FLAG_GRAPHIC) = f | FLAG_GRAPHIC_NO_HUD;
+    } else if (hud_forced) {
+        if (!hud_was_set) {
+            M32(VA_FLAG_GRAPHIC) = M32(VA_FLAG_GRAPHIC) & ~FLAG_GRAPHIC_NO_HUD;
+        }
+        hud_forced = false;
+    }
+}
+
 } // namespace
 
 extern "C" void bayo_fixes_on_present(XCtx *c) {
     sync_system_data_copies();
     apply_camera_fov(c);
+    apply_hide_hud();
 }
 
 extern "C" int bayo_fixes_get_dof_mode(void) {
@@ -210,4 +233,12 @@ extern "C" void bayo_fixes_set_fov_deg(int deg) {
         if (deg > 90) deg = 90;
     }
     g_fov_deg.store(deg, std::memory_order_relaxed);
+}
+
+extern "C" bool bayo_fixes_get_hide_hud(void) {
+    return g_hide_hud.load(std::memory_order_relaxed);
+}
+
+extern "C" void bayo_fixes_set_hide_hud(bool enabled) {
+    g_hide_hud.store(enabled, std::memory_order_relaxed);
 }

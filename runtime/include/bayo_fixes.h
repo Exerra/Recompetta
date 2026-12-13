@@ -55,6 +55,10 @@ bool        bayo_fixes_should_hide_file(const char *path);
 int         bayo_fixes_get_fov_deg(void);
 void        bayo_fixes_set_fov_deg(int deg);
 
+/* Hide Gameplay HUD (GRAPHIC_NO_DISP_HUD bit 0x4 at 0x051ADE54) */
+bool        bayo_fixes_get_hide_hud(void);
+void        bayo_fixes_set_hide_hud(bool enabled);
+
 #ifdef __cplusplus
 }
 #endif
