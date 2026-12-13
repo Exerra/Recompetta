@@ -63,13 +63,20 @@ def validate_game_dir(game_dir: str) -> None:
 
 
 def find_toolchain():
+    # Strip any stale SDKROOT from the environment and pass `-sdk macosx` so
+    # xcrun always resolves clang, ld, and the macOS SDK from the SAME active
+    # developer directory (preventing Xcode clang + newer CLT SDK tapi mismatches).
+    xcrun_env = os.environ.copy()
+    xcrun_env.pop("SDKROOT", None)
+
     def xcrun_find(tool):
-        try:
-            out = subprocess.check_output(["xcrun", "--find", tool], stderr=subprocess.DEVNULL, text=True).strip()
-            if out and os.path.isfile(out):
-                return out
-        except Exception:
-            pass
+        for args in (["xcrun", "-sdk", "macosx", "--find", tool], ["xcrun", "--find", tool]):
+            try:
+                out = subprocess.check_output(args, stderr=subprocess.DEVNULL, text=True, env=xcrun_env).strip()
+                if out and os.path.isfile(out):
+                    return out
+            except Exception:
+                pass
         p = shutil.which(tool)
         return p
 
@@ -86,10 +93,14 @@ def find_toolchain():
         )
 
     sdk = None
-    try:
-        sdk = subprocess.check_output(["xcrun", "--show-sdk-path"], stderr=subprocess.DEVNULL, text=True).strip()
-    except Exception:
-        sdk = None
+    for args in (["xcrun", "-sdk", "macosx", "--show-sdk-path"], ["xcrun", "--show-sdk-path"]):
+        try:
+            cand = subprocess.check_output(args, stderr=subprocess.DEVNULL, text=True, env=xcrun_env).strip()
+            if cand and os.path.isdir(cand):
+                sdk = cand
+                break
+        except Exception:
+            pass
     if not sdk or not os.path.isdir(sdk):
         raise RuntimeError(
             "macOS SDK not found. Please finish installing Xcode Command Line Tools and try again."

@@ -49,9 +49,10 @@ if [ -z "$SDL_INC" ] || [ -z "$SDL_DYLIB" ]; then
     exit 1
 fi
 
-SDK="$(xcrun --show-sdk-path)"
-CLANG="$(xcrun --find clang)"
-CLANGXX="$(xcrun --find clang++)"
+unset SDKROOT
+SDK="$(xcrun -sdk macosx --show-sdk-path)"
+CLANG="$(xcrun -sdk macosx --find clang)"
+CLANGXX="$(xcrun -sdk macosx --find clang++)"
 NCPU="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 
 echo "[release] Building clean runtime static library (libbayo_runtime.a)..."

@@ -31,7 +31,7 @@ static BOOL check_clt_installed(void) {
      * alone can exist while stub clang still prompts for installation). */
     NSTask *t = [[NSTask alloc] init];
     t.executableURL = [NSURL fileURLWithPath:@"/usr/bin/xcrun"];
-    t.arguments = @[@"--show-sdk-path"];
+    t.arguments = @[@"-sdk", @"macosx", @"--show-sdk-path"];
     NSPipe *pipe = [NSPipe pipe];
     t.standardOutput = pipe;
     t.standardError = [NSPipe pipe];
@@ -48,7 +48,7 @@ static BOOL check_clt_installed(void) {
 
     NSTask *tc = [[NSTask alloc] init];
     tc.executableURL = [NSURL fileURLWithPath:@"/usr/bin/xcrun"];
-    tc.arguments = @[@"--find", @"clang"];
+    tc.arguments = @[@"-sdk", @"macosx", @"--find", @"clang"];
     tc.standardOutput = [NSPipe pipe];
     tc.standardError = [NSPipe pipe];
     if (![tc launchAndReturnError:&err]) return NO;
