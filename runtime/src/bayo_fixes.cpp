@@ -8,6 +8,7 @@
 #include <atomic>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 namespace {
 
@@ -19,6 +20,7 @@ constexpr u32 SYSTEM_DATA_MAGIC = 0x20090217u; /* Loaded cGameData header magic 
 std::atomic<int>  g_dof_mode{ BAYO_DOF_AUTO };
 std::atomic<int>  g_shadow_filter{ BAYO_SHADOW_SHARP };
 std::atomic<bool> g_rt_scale_dirty{ false };
+std::atomic<bool> g_skip_intro{ true };
 
 static void sync_system_data_copies(void) {
     if (!xrc_mem) return;
@@ -130,4 +132,29 @@ extern "C" uint32_t bayo_fixes_get_effective_shadow_scale(void) {
 
 extern "C" bool bayo_fixes_consume_rt_scale_dirty(void) {
     return g_rt_scale_dirty.exchange(false, std::memory_order_relaxed);
+}
+
+extern "C" bool bayo_fixes_get_skip_intro(void) {
+    return g_skip_intro.load(std::memory_order_relaxed);
+}
+
+extern "C" void bayo_fixes_set_skip_intro(bool enabled) {
+    g_skip_intro.store(enabled, std::memory_order_relaxed);
+}
+
+extern "C" bool bayo_fixes_should_hide_file(const char *path) {
+    if (!path || !path[0] || !g_skip_intro.load(std::memory_order_relaxed)) return false;
+    const char *base = path;
+    for (const char *p = path; *p; p++) {
+        if (*p == '/' || *p == '\\') base = p + 1;
+    }
+    static const char *const kIntroMovies[] = {
+        "B_US_0000.sfd",
+        "PlatinumGames.sfd",
+        "syukyaku_A.sfd",
+    };
+    for (size_t i = 0; i < sizeof(kIntroMovies) / sizeof(kIntroMovies[0]); i++) {
+        if (strcasecmp(base, kIntroMovies[i]) == 0) return true;
+    }
+    return false;
 }

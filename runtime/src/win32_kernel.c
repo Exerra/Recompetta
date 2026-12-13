@@ -18,6 +18,7 @@
 #include <mach/mach_time.h>
 #include <CommonCrypto/CommonDigest.h>
 #include "bayo_rt.h"
+#include "bayo_fixes.h"
 
 /* ============================================================================
  * Win32 Handle Table (Files, Events, Semaphores, Threads, FindFirst)
@@ -535,6 +536,11 @@ static void k32_CreateFileA(XCtx *c) {
     bool want_write = (access & 0x40000000u) != 0; /* GENERIC_WRITE */
     char mac_path[1024];
     bayo_resolve_path(name, mac_path, sizeof(mac_path), want_write);
+    if (!want_write && bayo_fixes_should_hide_file(mac_path)) {
+        set_last_err(2); /* ERROR_FILE_NOT_FOUND */
+        ret_stdcall(c, 0xFFFFFFFFu, 28);
+        return;
+    }
 
     int flags = want_write ? ((access & 0x80000000u) ? O_RDWR : O_WRONLY) : O_RDONLY;
     switch (disp) {
@@ -678,7 +684,8 @@ static void k32_GetFileAttributesA(XCtx *c) {
     const char *p = gstr(g_arg(c, 0));
     char mac[1024];
     struct stat st;
-    if (!p || !bayo_resolve_path(p, mac, sizeof(mac), false) || stat(mac, &st) != 0) {
+    if (!p || !bayo_resolve_path(p, mac, sizeof(mac), false) ||
+        bayo_fixes_should_hide_file(mac) || stat(mac, &st) != 0) {
         set_last_err(2);
         ret_stdcall(c, 0xFFFFFFFFu, 4);
         return;
@@ -716,6 +723,7 @@ static bool fill_find_data(WinFind *wf, u32 fd_va) {
     struct dirent *ent;
     while ((ent = readdir(wf->dir)) != NULL) {
         if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        if (bayo_fixes_should_hide_file(ent->d_name)) continue;
         if (fnmatch(wf->pattern, ent->d_name, FNM_CASEFOLD) == 0) {
             memset(gptr(fd_va), 0, 320);
             char full[1280];

@@ -46,6 +46,11 @@ uint32_t    bayo_fixes_get_effective_shadow_scale(void);
 
 bool        bayo_fixes_consume_rt_scale_dirty(void);
 
+/* Skip Intro Movies (hides B_US_0000.sfd, PlatinumGames.sfd, syukyaku_A.sfd from file open/stat) */
+bool        bayo_fixes_get_skip_intro(void);
+void        bayo_fixes_set_skip_intro(bool enabled);
+bool        bayo_fixes_should_hide_file(const char *path);
+
 #ifdef __cplusplus
 }
 #endif

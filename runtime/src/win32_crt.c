@@ -16,6 +16,7 @@
 #include <pthread.h>
 #include <sys/stat.h>
 #include "bayo_rt.h"
+#include "bayo_fixes.h"
 
 extern u32 bayo_spawn_guest_thread(u32 entry_va, u32 param, int suspended, u32 *out_tid);
 
@@ -527,6 +528,7 @@ static void crt_fopen(XCtx *c) {
     char mac[1024];
     bool wr = (strchr(m, 'w') || strchr(m, 'a') || strchr(m, '+'));
     bayo_resolve_path(p, mac, sizeof(mac), wr);
+    if (!wr && bayo_fixes_should_hide_file(mac)) { ret_cdecl(c, 0); return; }
     FILE *fp = fopen(mac, m);
     if (!fp) fprintf(stderr, "[crt] fopen(\"%s\", \"%s\") -> \"%s\" FAILED\n", p, m, mac);
     else     fprintf(stderr, "[crt] fopen(\"%s\", \"%s\") -> OK\n", p, m);
@@ -585,6 +587,7 @@ static void crt_open(XCtx *c) {
     if (oflag & 0x0200) f |= O_TRUNC;
     if (oflag & 0x0008) f |= O_APPEND;
     bayo_resolve_path(p, mac, sizeof(mac), (f != O_RDONLY));
+    if (f == O_RDONLY && bayo_fixes_should_hide_file(mac)) { ret_cdecl(c, (u32)-1); return; }
     ret_cdecl(c, (u32)open(mac, f, 0644));
 }
 static void crt_close(XCtx *c) { ret_cdecl(c, (u32)close((int)g_arg(c, 0))); }
@@ -609,7 +612,8 @@ static void fill_stat64(u32 va, const struct stat *st) {
 static void crt_stat64(XCtx *c) {
     const char *p = gstr(g_arg(c, 0)); u32 va = g_arg(c, 1);
     char mac[1024]; struct stat st;
-    if (p && bayo_resolve_path(p, mac, sizeof(mac), false) && stat(mac, &st) == 0) {
+    if (p && bayo_resolve_path(p, mac, sizeof(mac), false) &&
+        !bayo_fixes_should_hide_file(mac) && stat(mac, &st) == 0) {
         fill_stat64(va, &st); ret_cdecl(c, 0); return;
     }
     ret_cdecl(c, (u32)-1);
