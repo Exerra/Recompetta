@@ -20,10 +20,54 @@
 #include <mutex>
 #include <vector>
 #include <unordered_map>
+#include <string>
 #include "bayo_rt.h"
 #include "bayo_hrr.h"
 #include "bayo_overlay.h"
+#ifndef BAYO_RUNTIME_SHADER_INDEX
 #include "bayonetta_shaders_index.h"
+#endif
+
+struct BayoRuntimeShaderEntry {
+    uint64_t    hash;
+    int         is_ps;
+    std::string fn_name;
+    std::string orig_name;
+    uint16_t    cube_mask;
+};
+static std::vector<BayoRuntimeShaderEntry> g_runtime_shader_index;
+static bool g_runtime_shader_index_loaded = false;
+
+static void bayo_load_shader_index_tsv(const char *path) {
+    if (!path || g_runtime_shader_index_loaded) return;
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    std::vector<BayoRuntimeShaderEntry> loaded;
+    char line[512];
+    while (fgets(line, sizeof(line), f)) {
+        if (line[0] == '#' || line[0] == '\n' || line[0] == '\r') continue;
+        unsigned long long h = 0;
+        int is_ps = 0;
+        char fn[128] = {0}, orig[256] = {0};
+        unsigned int cmask = 0;
+        if (sscanf(line, "%llx\t%d\t%127[^\t]\t%255[^\t]\t%x", &h, &is_ps, fn, orig, &cmask) == 5) {
+            BayoRuntimeShaderEntry e;
+            e.hash      = (uint64_t)h;
+            e.is_ps     = is_ps;
+            e.fn_name   = fn;
+            e.orig_name = orig;
+            e.cube_mask = (uint16_t)cmask;
+            loaded.push_back(std::move(e));
+        }
+    }
+    fclose(f);
+    if (!loaded.empty()) {
+        g_runtime_shader_index = std::move(loaded);
+        g_runtime_shader_index_loaded = true;
+        fprintf(stderr, "[d3d9] Loaded %zu shader index entries from %s\n",
+                g_runtime_shader_index.size(), path);
+    }
+}
 
 extern SDL_Window    *g_sdl_window;
 extern SDL_MetalView  g_metal_view;
@@ -2392,15 +2436,30 @@ static D3D9Shader *create_shader_obj(D3D9Device *d, u32 bc_va, bool is_ps) {
         } else {
             sh->hash = fnv1a_64((const u8 *)words, len);
         }
-        for (int i = 0; i < g_bayo_aot_shader_count; i++) {
-            if (g_bayo_aot_shaders[i].hash == sh->hash) {
-                NSString *fn = [NSString stringWithUTF8String:g_bayo_aot_shaders[i].fn_name];
-                sh->fn = [d->shader_lib newFunctionWithName:fn];
-                sh->debug_name = g_bayo_aot_shaders[i].orig_name;
-                sh->cube_mask  = g_bayo_aot_shaders[i].cube_mask;
-                break;
+        if (!g_runtime_shader_index.empty()) {
+            for (const auto &entry : g_runtime_shader_index) {
+                if (entry.hash == sh->hash) {
+                    NSString *fn = [NSString stringWithUTF8String:entry.fn_name.c_str()];
+                    sh->fn = [d->shader_lib newFunctionWithName:fn];
+                    sh->debug_name = entry.orig_name.c_str();
+                    sh->cube_mask  = entry.cube_mask;
+                    break;
+                }
             }
         }
+#ifndef BAYO_RUNTIME_SHADER_INDEX
+        else {
+            for (int i = 0; i < g_bayo_aot_shader_count; i++) {
+                if (g_bayo_aot_shaders[i].hash == sh->hash) {
+                    NSString *fn = [NSString stringWithUTF8String:g_bayo_aot_shaders[i].fn_name];
+                    sh->fn = [d->shader_lib newFunctionWithName:fn];
+                    sh->debug_name = g_bayo_aot_shaders[i].orig_name;
+                    sh->cube_mask  = g_bayo_aot_shaders[i].cube_mask;
+                    break;
+                }
+            }
+        }
+#endif
         if (!sh->fn) {
             fprintf(stderr, "[d3d9] WARNING: unmapped %s shader hash=0x%016llx (len=%zu)\n",
                     is_ps ? "PS" : "VS", (unsigned long long)sh->hash, len);
@@ -3312,16 +3371,20 @@ static D3D9Device *create_metal_d3d9_device(void) {
         d->layer.displaySyncEnabled = YES;
     }
 
-    /* Compile our 362 AOT-translated Bayonetta Metal shaders into an in-process MTLLibrary! */
+    /* Compile our AOT-translated Bayonetta Metal shaders into an in-process MTLLibrary! */
     NSString *res_dir = [[NSBundle mainBundle] resourcePath];
+    NSString *exe_dir = [[[NSBundle mainBundle] executablePath] stringByDeletingLastPathComponent];
     NSString *bundle_metal = res_dir ? [res_dir stringByAppendingPathComponent:@"bayonetta_shaders.metal"] : nil;
+    NSString *exe_metal    = exe_dir ? [exe_dir stringByAppendingPathComponent:@"bayonetta_shaders.metal"] : nil;
+    NSString *exe_res_metal = exe_dir ? [[exe_dir stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"Resources/bayonetta_shaders.metal"] : nil;
     const char *candidates[] = {
         bundle_metal ? bundle_metal.UTF8String : NULL,
-        "/Users/savics/Desktop/Code/ReverseEng/BayonettaMac/build/bayonetta_shaders.metal",
+        exe_metal ? exe_metal.UTF8String : NULL,
+        exe_res_metal ? exe_res_metal.UTF8String : NULL,
         "bayonetta_shaders.metal",
         "../Resources/bayonetta_shaders.metal",
     };
-    for (int i = 0; i < 4 && !d->shader_lib; i++) {
+    for (int i = 0; i < 5 && !d->shader_lib; i++) {
         if (!candidates[i]) continue;
         NSString *p = [NSString stringWithUTF8String:candidates[i]];
         NSError *err = nil;
@@ -3332,6 +3395,9 @@ static D3D9Device *create_metal_d3d9_device(void) {
             if (d->shader_lib) {
                 fprintf(stderr, "[d3d9] Loaded %lu native Apple Silicon Metal shaders from %s\n",
                         (unsigned long)d->shader_lib.functionNames.count, candidates[i]);
+                NSString *idx_path = [[p stringByDeletingLastPathComponent]
+                                      stringByAppendingPathComponent:@"bayonetta_shaders_index.tsv"];
+                bayo_load_shader_index_tsv(idx_path.UTF8String);
             }
         }
     }

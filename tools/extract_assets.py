@@ -8,9 +8,11 @@ import collections
 import os
 import struct
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-GAME_DATA = os.path.join(ROOT, "GameFile", "data")
+ROOT = os.environ.get("BAYO_WORK_DIR") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+GAME_DIR = os.environ.get("BAYO_GAME_DIR") or os.path.join(ROOT, "GameFile")
+GAME_DATA = os.path.join(GAME_DIR, "data")
 SHADER_OUT = os.path.join(ROOT, "build", "shaders_dxbc")
+UI_DDS_OUT = os.path.join(ROOT, "build", "ui_dds")
 
 def parse_utf_table(buf, offset):
     table_size = struct.unpack_from(">I", buf, offset + 4)[0]
@@ -176,23 +178,39 @@ def main():
     for k, v in ops.most_common():
         print(f"  {k:12s}: {v:6d}")
 
-    # Inspect DDS textures inside actbutton000.idd and core.idd
-    for target in ("id/us/actbutton000.idd", "id/us/core.idd"):
-        raw = read_cpk_file("data00_us.cpk", target)
-        pos = 0
-        dds_list = []
-        while True:
-            idx = raw.find(b'DDS ', pos)
-            if idx == -1: break
-            if idx + 128 <= len(raw) and struct.unpack_from("<I", raw, idx + 4)[0] == 124:
-                dh, dw = struct.unpack_from("<II", raw, idx + 12)
-                fourcc = raw[idx + 84 : idx + 88]
-                bpp = struct.unpack_from("<I", raw, idx + 88)[0]
-                dds_list.append((idx, dw, dh, fourcc, bpp))
-            pos = idx + 4
-        print(f"\n{target}: found {len(dds_list)} embedded DDS textures:")
-        for idx, dw, dh, fc, bpp in dds_list[:15]:
-            print(f"  off={hex(idx):10s} {dw:4d}x{dh:<4d} fourcc={fc} bpp={bpp}")
+    # Inspect and extract UI DDS atlases (core_5 / core_6) for optional PS5 controller prompts
+    cpk_ui = os.path.join(GAME_DATA, "data00_us.cpk")
+    if os.path.isfile(cpk_ui):
+        os.makedirs(UI_DDS_OUT, exist_ok=True)
+        for target in ("id/us/actbutton000.idd", "id/us/core.idd"):
+            raw = read_cpk_file("data00_us.cpk", target)
+            if not raw:
+                continue
+            pos = 0
+            dds_list = []
+            while True:
+                idx = raw.find(b'DDS ', pos)
+                if idx == -1: break
+                if idx + 128 <= len(raw) and struct.unpack_from("<I", raw, idx + 4)[0] == 124:
+                    dh, dw = struct.unpack_from("<II", raw, idx + 12)
+                    fourcc = raw[idx + 84 : idx + 88]
+                    bpp = struct.unpack_from("<I", raw, idx + 88)[0]
+                    dds_list.append((idx, dw, dh, fourcc, bpp))
+                pos = idx + 4
+            print(f"\n{target}: found {len(dds_list)} embedded DDS textures:")
+            for i, (idx, dw, dh, fc, bpp) in enumerate(dds_list[:15]):
+                print(f"  off={hex(idx):10s} {dw:4d}x{dh:<4d} fourcc={fc} bpp={bpp}")
+            if target == "id/us/core.idd":
+                for want_idx in (5, 6):
+                    if want_idx < len(dds_list):
+                        start = dds_list[want_idx][0]
+                        end = dds_list[want_idx + 1][0] if want_idx + 1 < len(dds_list) else len(raw)
+                        out_dds = os.path.join(UI_DDS_OUT, f"core_{want_idx}.dds")
+                        with open(out_dds, "wb") as f:
+                            f.write(raw[start:end])
+                        print(f"  Extracted {out_dds} ({end - start:,} bytes)")
+    else:
+        print("\ndata00_us.cpk not found; skipping PS5 controller icon DDS extraction.")
 
 if __name__ == "__main__":
     main()

@@ -11,12 +11,13 @@ import struct
 import subprocess
 import sys
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.environ.get("BAYO_WORK_DIR") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SHADER_DIR = os.path.join(ROOT, "build", "shaders_dxbc")
 OUT_METAL  = os.path.join(ROOT, "build", "bayonetta_shaders.metal")
 OUT_AIR    = os.path.join(ROOT, "build", "bayonetta_shaders.air")
 OUT_LIB    = os.path.join(ROOT, "build", "bayonetta_shaders.metallib")
 OUT_INDEX  = os.path.join(ROOT, "build", "bayonetta_shaders_index.h")
+OUT_TSV    = os.path.join(ROOT, "build", "bayonetta_shaders_index.tsv")
 
 def fnv1a_64(data: bytes) -> int:
     h = 0xcbf29ce484222325
@@ -762,14 +763,20 @@ fragment BayoPSOut fx_char_ps(
         f.write("};\n")
         f.write(f"static const int g_bayo_aot_shader_count = {len(index_entries)};\n")
 
+    with open(OUT_TSV, "w") as f:
+        f.write("# hash\tis_ps\tfn_name\torig_name\tcube_mask\n")
+        for h, is_ps, fn, orig, cmask in index_entries:
+            f.write(f"{h:016x}\t{is_ps}\t{fn}\t{orig}\t{cmask:04x}\n")
+
     print(f"Generated {OUT_METAL} with {len(index_entries)} unique shaders ({len(vso_files)} .vso, {len(pso_files)} .pso + 4 .fx)")
-    if subprocess.call(["xcrun", "-sdk", "macosx", "metal", "--version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0:
+    skip_metallib = ("--no-metallib" in sys.argv) or (os.environ.get("BAYO_NO_METALLIB") == "1")
+    if not skip_metallib and subprocess.call(["xcrun", "-sdk", "macosx", "metal", "--version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0:
         subprocess.check_call(["xcrun", "-sdk", "macosx", "metal", "-O2", "-c", OUT_METAL, "-o", OUT_AIR])
         subprocess.check_call(["xcrun", "-sdk", "macosx", "metallib", OUT_AIR, "-o", OUT_LIB])
         sz = os.path.getsize(OUT_LIB)
         print(f"SUCCESS! Compiled {OUT_LIB} ({sz:,} bytes)")
     else:
-        print("Metal CLI toolchain not installed; shaders will compile in-process via Apple Metal framework.")
+        print("Skipping offline metallib; shaders will compile in-process via Apple Metal framework.")
 
 if __name__ == "__main__":
     main()

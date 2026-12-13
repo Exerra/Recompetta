@@ -363,17 +363,6 @@ static int process_atlas(const char *dds_path, int is_core6, const char *out_dir
     printf("[gen_ps5_icons] Generated %s (%ux%u, hash=%016llx)\n",
            out_path, w, h, (unsigned long long)hash);
 
-    /* Also save a cropped preview of the core_6 button strip to /tmp/ps5_buttons_preview.png */
-    if (is_core6) {
-        CGImageRef full = CGBitmapContextCreateImage(ctx);
-        CGImageRef crop = CGImageCreateWithImageInRect(full, CGRectMake(0, 260, 2048, 490));
-        NSURL *purl = [NSURL fileURLWithPath:@"/tmp/ps5_buttons_preview.png"];
-        CGImageDestinationRef dst = CGImageDestinationCreateWithURL((__bridge CFURLRef)purl, CFSTR("public.png"), 1, NULL);
-        CGImageDestinationAddImage(dst, crop, NULL);
-        CGImageDestinationFinalize(dst);
-        CFRelease(dst); CGImageRelease(crop); CGImageRelease(full);
-    }
-
     CGContextRelease(ctx);
     CGColorSpaceRelease(cs);
     free(rgba);
@@ -386,9 +375,11 @@ int main(int argc, char **argv) {
             fprintf(stderr, "Usage: %s <core_6.dds> <core_5.dds> <out_ps5_dir>\n", argv[0]);
             return 1;
         }
-        mkdir("assets", 0755);
-        mkdir("assets/icons", 0755);
-        mkdir(argv[3], 0755);
+        NSString *outDir = [NSString stringWithUTF8String:argv[3]];
+        [[NSFileManager defaultManager] createDirectoryAtPath:outDir
+                                  withIntermediateDirectories:YES
+                                                   attributes:nil
+                                                        error:nil];
         int rc = 0;
         rc |= process_atlas(argv[1], 1, argv[3]);
         rc |= process_atlas(argv[2], 0, argv[3]);

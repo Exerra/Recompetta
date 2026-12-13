@@ -19,13 +19,15 @@ This script reads the real table from Bayonetta.exe and extends the switch:
   * the three remaining targets   -> hand-written equivalents
 The patch is idempotent and only touches generated code.
 """
+import os
 import pathlib
 import re
 import struct
 import sys
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
-EXE = ROOT / "GameFile/Bayonetta.exe"
+ROOT = pathlib.Path(os.environ.get("BAYO_WORK_DIR") or pathlib.Path(__file__).resolve().parent.parent)
+GAME_DIR = pathlib.Path(os.environ.get("BAYO_GAME_DIR") or (ROOT / "GameFile"))
+EXE = GAME_DIR / "Bayonetta.exe"
 PATH = ROOT / "recomp/gen/src/page_008c.c"
 
 TABLE_VA = 0x8C_CE8C
@@ -174,9 +176,15 @@ def patch_thunks(src):
     XRC_RETURN(0);
     }
 """
-    if old not in src:
+    start = src.find(CASES_MARK)
+    if start == -1:
+        start = src.find("void XRC_CC xf_008cc3c0(")
+    if start == -1:
+        raise SystemExit("xf_008cc3c0 not found - update the patch")
+    pos = src.find(old, start)
+    if pos == -1:
         raise SystemExit("fallback anchor not found - update the patch")
-    return src.replace(old, new, 1)
+    return src[:pos] + new + src[pos + len(old):]
 
 
 def patch_god_mode():

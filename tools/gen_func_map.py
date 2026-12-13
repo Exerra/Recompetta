@@ -9,8 +9,9 @@ Generate a clean, accurate function_map.csv and xrc.cfg for Bayonetta.exe (Steam
 import os
 import struct
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-EXE_PATH = os.path.join(ROOT, "GameFile", "Bayonetta.exe")
+ROOT = os.environ.get("BAYO_WORK_DIR") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+GAME_DIR = os.environ.get("BAYO_GAME_DIR") or os.path.join(ROOT, "GameFile")
+EXE_PATH = os.path.join(GAME_DIR, "Bayonetta.exe")
 OUT_DIR = os.path.join(ROOT, "recomp", "overrides", "Bayonetta")
 
 def main():

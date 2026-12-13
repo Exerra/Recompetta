@@ -45,11 +45,12 @@ extern "C" void bayo_icons_set_log_hashes(bool enabled) {
 
 static id<MTLTexture> load_png_as_mtl_texture(id<MTLDevice> dev, const char *rel_path) {
     NSString *res_dir = [[NSBundle mainBundle] resourcePath];
+    NSString *exe_parent = [[[[NSBundle mainBundle] executablePath] stringByDeletingLastPathComponent] stringByDeletingLastPathComponent];
     const char *bases[4] = {
-        ".",
         res_dir ? res_dir.UTF8String : NULL,
+        ".",
         "../Resources",
-        "/Users/savics/Desktop/Code/ReverseEng/BayonettaMac",
+        exe_parent ? exe_parent.UTF8String : NULL,
     };
     NSString *found = nil;
     for (int i = 0; i < 4; i++) {

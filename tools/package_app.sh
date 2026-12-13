@@ -17,7 +17,15 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/Resourc
 
 cp "$BIN" "$APP/Contents/MacOS/BayonettaMac"
 cp "$ROOT/build/bayonetta_shaders.metal" "$APP/Contents/Resources/bayonetta_shaders.metal"
-cp "$ROOT/assets/icons/ps5/"*.png "$APP/Contents/Resources/assets/icons/ps5/"
+if [ -f "$ROOT/build/bayonetta_shaders_index.tsv" ]; then
+    cp "$ROOT/build/bayonetta_shaders_index.tsv" "$APP/Contents/Resources/bayonetta_shaders_index.tsv"
+fi
+shopt -s nullglob
+PS5_ICONS=("$ROOT/assets/icons/ps5/"*.png)
+if [ ${#PS5_ICONS[@]} -gt 0 ]; then
+    cp "${PS5_ICONS[@]}" "$APP/Contents/Resources/assets/icons/ps5/"
+fi
+shopt -u nullglob
 
 # Bundle libSDL3.0.dylib so Recompetta.app is self-contained
 if [ -f "$SDL_DYLIB" ]; then

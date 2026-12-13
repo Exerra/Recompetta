@@ -8,11 +8,12 @@ Usage:
     python3 tools/apply_hrr_patches.py && cmake --build build -j
 """
 import glob
+import os
 import pathlib
 import re
 import sys
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+ROOT = pathlib.Path(os.environ.get("BAYO_WORK_DIR") or pathlib.Path(__file__).resolve().parent.parent)
 GEN_DIR = ROOT / "recomp" / "gen" / "src"
 MARKER = "/* BAYO_HRR_PATCHED_V1 */"
 

@@ -21,22 +21,43 @@ No game data is included. You must own Bayonetta and supply your own files.
 
 ---
 
-## For players (running the .app)
+## For players (Release Installer)
 
-Build the bundle with `tools/package_app.sh`, or make a shareable zip with
-`tools/make_dist.sh` (writes `dist/Recompetta-macOS.zip` with the app plus a
-`HOW TO RUN` file).
+The easiest way to install Recompetta is the **Recompetta Installer** from GitHub Releases
+(`Recompetta-Installer-macOS.dmg` or `Recompetta-Installer-macOS.zip`). It contains **no
+copyrighted game code or assets** — it bundles the clean macOS runtime, SDL3, and XRC, and
+builds `Recompetta.app` locally from your own Bayonetta (Steam) files in ~1 minute without
+requiring Homebrew, CMake, Ninja, or Odin.
 
-1. **Game files:** put them in a folder named `GameFile` next to `Recompetta.app`,
-   or simply launch the app - it asks you to pick the folder containing
-   `Bayonetta.exe` the first time and remembers it
-   (`~/Library/Application Support/Bayonetta/game_dir.txt`).
-   Relaunch with `--setup` to choose a different folder.
-2. **First launch:** ad-hoc signed builds are quarantined by Gatekeeper -
-   right-click `Recompetta.app` → Open, or run once:
-   `xattr -dr com.apple.quarantine Recompetta.app`
-3. **Saves, settings and logs:** `~/Library/Application Support/Bayonetta/`
-   (crash/debug output is mirrored to `bayo.log` there).
+1. **Open `Recompetta Installer.app`** (ad-hoc signed builds are quarantined by Gatekeeper:
+   open **System Settings → Privacy & Security → Open Anyway**, or run once in Terminal:
+   `xattr -dr com.apple.quarantine "Recompetta Installer.app"`).
+2. **Command Line Tools:** if Apple's Command Line Tools aren't installed yet, click
+   **Install Tools…** in the window (one-click macOS prompt).
+3. **Game files:** drag your Bayonetta folder (`Bayonetta.exe` + `data/`) onto the window or
+   click **Choose Folder…** (the installer also auto-detects existing Steam / CrossOver /
+   Whisky / `GameFile` installs).
+4. **Install location:** choose either **Install automatically in Applications**
+   (`/Applications/Recompetta.app`) or **Save to a folder** (so you can drag `Recompetta.app`
+   into `/Applications` yourself), then click **Build & Install Recompetta**.
+5. **Saves, settings and logs:** `~/Library/Application Support/Bayonetta/`
+   (game folder path is saved to `game_dir.txt`; relaunch with `--setup` to pick a different
+   folder; crash/debug output is mirrored to `bayo.log`).
+
+### Building a Release Installer package (for maintainers)
+
+```sh
+tools/make_release.sh
+```
+
+This compiles the clean runtime (`libbayo_runtime.a` with no generated game headers), bundles
+`third_party/XRC/xrc`, `libSDL3.0.dylib`, and the native Cocoa setup UI into
+`dist/Recompetta Installer.app`, audits the bundle to confirm zero copyrighted files are
+present, and writes `dist/Recompetta-Installer-macOS.dmg` and
+`dist/Recompetta-Installer-macOS.zip`.
+
+*(To package an already-compiled local build for personal use, `tools/package_app.sh` still
+writes `Recompetta.app`.)*
 
 ---
 
@@ -104,12 +125,13 @@ python3 tools/gen_func_map.py
 # Translate every function (writes recomp/gen/src/page_*.c and xrc_table.c)
 cd recomp
 ulimit -s 16384                  # the translator recurses deeply
-../third_party/XRC/xrc --exe ../GameFile/Bayonetta.exe --override Bayonetta --all \
-    --out gen/src --table gen/xrc_table.c --report coverage.tsv
+XRC_STACK=0 XRC_XMASK=0 ../third_party/XRC/xrc --exe ../GameFile/Bayonetta.exe \
+    --override Bayonetta --all --out gen/src --table gen/xrc_table.c --report coverage.tsv
 cd ..
 
-# REQUIRED post-processing of the generated code
+# REQUIRED post-processing of the generated code (jump table + High Refresh Rate)
 python3 tools/patch_recomp_gen.py
+python3 tools/apply_hrr_patches.py
 ```
 
 > `patch_recomp_gen.py` must be re-run **after every regeneration**. XRC only emits the
