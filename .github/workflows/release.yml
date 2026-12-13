@@ -1,0 +1,57 @@
+name: Release macOS Installer
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional existing release tag to attach assets to (leave blank for build-only test)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos-installer:
+    name: Build Recompetta Installer (Apple Silicon)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+
+      - name: Install build dependencies (Odin & SDL3)
+        run: |
+          brew install odin sdl3
+
+      - name: Build XRC recompiler
+        run: ./tools/build_xrc.sh
+
+      - name: Build Recompetta Installer (.app, .dmg, .zip)
+        env:
+          RECOMPETTA_VERSION: ${{ github.event.release.tag_name || inputs.release_tag || '1.0' }}
+        run: ./tools/make_release.sh
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Recompetta-Installer-macOS
+          path: |
+            dist/Recompetta-Installer-macOS.dmg
+            dist/Recompetta-Installer-macOS.zip
+          if-no-files-found: error
+
+      - name: Attach assets to GitHub Release
+        if: github.event_name == 'release' || inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+        run: |
+          gh release upload "$RELEASE_TAG" \
+            dist/Recompetta-Installer-macOS.dmg \
+            dist/Recompetta-Installer-macOS.zip \
+            --clobber

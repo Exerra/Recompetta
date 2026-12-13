@@ -20,13 +20,24 @@ trap 'rm -rf "$WORK" "$DMG_STAGE"' EXIT
 # Locate prerequisites
 XRC_BIN="$ROOT/third_party/XRC/xrc"
 if [ ! -x "$XRC_BIN" ]; then
-    echo "Error: $XRC_BIN not found or not executable. Build XRC first." >&2
-    exit 1
+    echo "[release] $XRC_BIN not found; building XRC via tools/build_xrc.sh..."
+    "$ROOT/tools/build_xrc.sh"
+fi
+
+RAW_VERSION="${RECOMPETTA_VERSION:-1.0}"
+APP_VERSION="${RAW_VERSION#v}"
+if [ -z "$APP_VERSION" ]; then
+    APP_VERSION="1.0"
 fi
 
 SDL_INC=""
 SDL_DYLIB=""
-for prefix in /opt/homebrew /usr/local; do
+SDL_CANDIDATES=()
+if [ -n "${SDL3_PREFIX:-}" ]; then
+    SDL_CANDIDATES+=("$SDL3_PREFIX")
+fi
+SDL_CANDIDATES+=(/opt/homebrew /usr/local)
+for prefix in "${SDL_CANDIDATES[@]}"; do
     if [ -f "$prefix/include/SDL3/SDL.h" ] && [ -f "$prefix/lib/libSDL3.0.dylib" ]; then
         SDL_INC="$prefix/include"
         SDL_DYLIB="$prefix/lib/libSDL3.0.dylib"
@@ -184,7 +195,9 @@ else
     echo "Warning: $ICON_SRC not found; packaging without app icon." >&2
 fi
 
-cat << 'EOF' > "$APP/Contents/Info.plist"
+printf '%s\n' "$APP_VERSION" > "$APP/Contents/Resources/VERSION"
+
+cat << EOF > "$APP/Contents/Info.plist"
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -196,8 +209,8 @@ cat << 'EOF' > "$APP/Contents/Info.plist"
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleName</key><string>Recompetta Installer</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>1.0</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>${APP_VERSION}</string>
+    <key>CFBundleVersion</key><string>${APP_VERSION}</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
     <key>NSHighResolutionCapable</key><true/>
@@ -223,6 +236,7 @@ if [ -n "$BAD_FILES" ]; then
 fi
 
 codesign --force --deep --sign - "$APP"
+codesign --verify --deep --strict "$APP"
 echo "[release] Signed $APP ($(du -sh "$APP" | awk '{print $1}'))"
 
 # Build DMG and ZIP release archives
@@ -267,11 +281,23 @@ Once Recompetta.app is built, you can delete Recompetta Installer.app.
 EOF
 
 echo "[release] Creating DMG: $DIST/Recompetta-Installer-macOS.dmg"
-hdiutil create \
-    -volname "Recompetta Installer" \
-    -srcfolder "$DMG_STAGE" \
-    -ov -format UDZO \
-    "$DIST/Recompetta-Installer-macOS.dmg" >/dev/null
+DMG_OK=0
+for attempt in 1 2 3; do
+    if hdiutil create \
+        -volname "Recompetta Installer" \
+        -srcfolder "$DMG_STAGE" \
+        -ov -format UDZO \
+        "$DIST/Recompetta-Installer-macOS.dmg" >/dev/null; then
+        DMG_OK=1
+        break
+    fi
+    echo "[release] hdiutil create attempt $attempt failed; retrying..." >&2
+    sleep 2
+done
+if [ "$DMG_OK" -ne 1 ]; then
+    echo "Error: hdiutil create failed after 3 attempts." >&2
+    exit 1
+fi
 
 echo "[release] Creating ZIP: $DIST/Recompetta-Installer-macOS.zip"
 ditto -c -k --sequesterRsrc --keepParent "$APP" "$DIST/Recompetta-Installer-macOS.zip"

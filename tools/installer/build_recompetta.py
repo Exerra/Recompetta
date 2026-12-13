@@ -138,7 +138,7 @@ def run_step(cmd, cwd=None, env=None, raise_stack=False):
         raise RuntimeError(f"Command failed with exit code {rc}: {cmd[0]}")
 
 
-def write_info_plist(plist_path: str) -> None:
+def write_info_plist(plist_path: str, version: str = "1.0") -> None:
     info = {
         "CFBundleDevelopmentRegion": "en",
         "CFBundleExecutable": "BayonettaMac",
@@ -147,8 +147,8 @@ def write_info_plist(plist_path: str) -> None:
         "CFBundleInfoDictionaryVersion": "6.0",
         "CFBundleName": "Recompetta",
         "CFBundlePackageType": "APPL",
-        "CFBundleShortVersionString": "1.0",
-        "CFBundleVersion": "1",
+        "CFBundleShortVersionString": version,
+        "CFBundleVersion": version,
         "LSMinimumSystemVersion": "14.0",
         "LSApplicationCategoryType": "public.app-category.action-games",
         "NSHighResolutionCapable": True,
@@ -490,7 +490,15 @@ def build_all(game_dir: str, dest_app: str, res_dir: str, bundle_game: bool, sav
             bundle_game_dir_into_app(game_dir, res_out)
             log(f"Bundled GameFile into staged app in {time.time() - t_clone:.1f}s")
 
-        write_info_plist(os.path.join(stage_app, "Contents", "Info.plist"))
+        app_version = "1.0"
+        version_file = os.path.join(res_dir, "VERSION")
+        if os.path.isfile(version_file):
+            with open(version_file, "r", encoding="utf-8") as vf:
+                v = vf.read().strip()
+                if v:
+                    app_version = v
+
+        write_info_plist(os.path.join(stage_app, "Contents", "Info.plist"), app_version)
         emit_progress(95, "Signing Recompetta.app...")
         t_sign = time.time()
         run_step([tc["codesign"], "--force", "--deep", "--sign", "-", stage_app])
