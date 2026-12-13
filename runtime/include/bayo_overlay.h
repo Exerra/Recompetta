@@ -15,6 +15,7 @@ void bayo_config_save(void);
 
 /* Overlay open/close state & input handling */
 bool bayo_overlay_is_open(void);
+bool bayo_overlay_needs_render(void);  /* True while overlay is open OR an achievement toast is active */
 bool bayo_overlay_input_blocked(void); /* True while open or during brief post-close debounce */
 void bayo_overlay_toggle(void);
 void bayo_overlay_set_open(bool open);

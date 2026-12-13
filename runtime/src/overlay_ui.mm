@@ -18,12 +18,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <pthread.h>
 #include <mach/mach_time.h>
 
 #include "bayo_rt.h"
 #include "bayo_hrr.h"
 #include "bayo_overlay.h"
 #include "bayo_dualsense.h"
+#include "bayo_steam.h"
 
 /* External runtime accessors from input_sdl3.mm & win32_user.mm */
 extern SDL_Window *g_sdl_window;
@@ -52,6 +54,7 @@ constexpr int kCardH = 860;
 enum OverlayTab {
     TAB_GENERAL = 0,
     TAB_CONTROLLER = 1,
+    TAB_STEAM = 2,
     TAB_COUNT
 };
 
@@ -76,6 +79,14 @@ enum CtrlRowId {
     CTRL_ROW_COUNT
 };
 
+enum SteamRowId {
+    SROW_ENABLE = 0,
+    SROW_RECONNECT,
+    SROW_SYNC,
+    SROW_TOASTS,
+    STEAM_ROW_COUNT
+};
+
 /* Available Frame Rate presets (0 = Auto native display Hz, 60 = Stock 60 FPS) */
 static const int kFpsPresets[] = { 0, 60, 90, 120, 144, 165, 240 };
 static constexpr int kFpsPresetCount = (int)(sizeof(kFpsPresets) / sizeof(kFpsPresets[0]));
@@ -84,10 +95,30 @@ bool     g_open = false;
 bool     g_dirty = true;
 int      g_tab = TAB_GENERAL;
 int      g_sel = 0;
+bool     g_steam_sync_armed = false;
 int      g_fps_preset_idx = 0; /* 0 -> Auto (Display Hz) */
 double   g_live_fps = 0.0;
 uint64_t g_last_fps_redraw_ms = 0;
 uint64_t g_close_debounce_until_ms = 0;
+
+/* Achievement unlock toast notification queue */
+constexpr int      kToastW = 680;
+constexpr int      kToastH = 136;
+constexpr uint64_t kToastDurationMs = 4500;
+struct ToastItem {
+    char title[128];
+    char subtitle[160];
+    bool on_steam;
+};
+pthread_mutex_t g_toast_mtx = PTHREAD_MUTEX_INITIALIZER;
+ToastItem       g_toast_q[8];
+int             g_toast_q_cnt = 0;
+bool            g_toast_active = false;
+ToastItem       g_toast_cur = {};
+uint64_t        g_toast_start_ms = 0;
+bool            g_toast_tex_dirty = true;
+id<MTLTexture>  g_toast_tex = nil;
+uint8_t        *g_toast_pixels = NULL;
 
 /* Cached card layout in window points for mouse hit-testing */
 float g_card_win_x = 0, g_card_win_y = 0, g_card_win_w = 0, g_card_win_h = 0;
@@ -109,7 +140,9 @@ bool     g_prev_south = false, g_prev_east = false;
 bool     g_prev_l1 = false, g_prev_r1 = false;
 
 static int current_row_count() {
-    return (g_tab == TAB_GENERAL) ? (int)GENERAL_ROW_COUNT : (int)CTRL_ROW_COUNT;
+    if (g_tab == TAB_GENERAL)    return (int)GENERAL_ROW_COUNT;
+    if (g_tab == TAB_CONTROLLER) return (int)CTRL_ROW_COUNT;
+    return (int)STEAM_ROW_COUNT;
 }
 
 static void switch_tab(int tab) {
@@ -117,6 +150,7 @@ static void switch_tab(int tab) {
     if (nxt != g_tab) {
         g_tab = nxt;
         g_sel = 0;
+        g_steam_sync_armed = false;
         g_dirty = true;
     }
 }
@@ -163,6 +197,51 @@ static void apply_fps_preset(int idx) {
 }
 
 static void row_adjust(int row, int dir) {
+    if (g_tab == TAB_STEAM) {
+        switch (row) {
+            case SROW_ENABLE:
+                g_steam_sync_armed = false;
+                bayo_steam_set_enabled(!bayo_steam_get_enabled());
+                bayo_config_save();
+                g_dirty = true;
+                break;
+            case SROW_RECONNECT:
+                g_steam_sync_armed = false;
+                if (!bayo_steam_get_enabled()) {
+                    bayo_steam_set_enabled(true);
+                    bayo_config_save();
+                } else {
+                    bayo_steam_reconnect();
+                }
+                g_dirty = true;
+                break;
+            case SROW_SYNC: {
+                BayoSteamStatus st = {};
+                bayo_steam_get_status(&st);
+                if (st.state == BAYO_STEAM_STATE_CONNECTED && st.unsynced_count > 0) {
+                    if (!g_steam_sync_armed) {
+                        g_steam_sync_armed = true;
+                    } else {
+                        g_steam_sync_armed = false;
+                        bayo_steam_sync_ledger();
+                    }
+                    g_dirty = true;
+                } else {
+                    g_steam_sync_armed = false;
+                }
+                break;
+            }
+            case SROW_TOASTS:
+                g_steam_sync_armed = false;
+                bayo_steam_set_toasts_enabled(!bayo_steam_get_toasts_enabled());
+                bayo_config_save();
+                g_dirty = true;
+                break;
+            default: break;
+        }
+        return;
+    }
+
     if (g_tab == TAB_CONTROLLER) {
         switch (row) {
             case CROW_RUMBLE: {
@@ -336,8 +415,8 @@ static void redraw_card_texture(id<MTLDevice> dev) {
     cg_stroke_rounded_rect(ctx, CGRectMake(10, 10, kCardW - 20, kCardH - 20), 26, 2.5, 0.85, 0.70, 0.36, 0.82);
     cg_stroke_rounded_rect(ctx, CGRectMake(18, 18, kCardW - 36, kCardH - 36), 20, 1.0, 0.85, 0.70, 0.36, 0.25);
 
-    NSFont *titleFont  = [NSFont systemFontOfSize:34 weight:NSFontWeightBold];
-    NSFont *tabFont    = [NSFont systemFontOfSize:21 weight:NSFontWeightSemibold];
+    NSFont *titleFont  = [NSFont systemFontOfSize:30 weight:NSFontWeightBold];
+    NSFont *tabFont    = [NSFont systemFontOfSize:20 weight:NSFontWeightSemibold];
     NSFont *subFont    = [NSFont monospacedDigitSystemFontOfSize:19 weight:NSFontWeightMedium];
     NSFont *diagFont   = [NSFont monospacedDigitSystemFontOfSize:17 weight:NSFontWeightMedium];
     NSFont *labelFont  = [NSFont systemFontOfSize:24 weight:NSFontWeightSemibold];
@@ -350,15 +429,17 @@ static void redraw_card_texture(id<MTLDevice> dev) {
     NSColor *mutedCol  = [NSColor colorWithRed:0.70 green:0.68 blue:0.77 alpha:1.0];
     NSColor *onCol     = [NSColor colorWithRed:0.42 green:0.92 blue:0.65 alpha:1.0];
     NSColor *offCol    = [NSColor colorWithRed:0.75 green:0.73 blue:0.80 alpha:1.0];
+    NSColor *warnCol   = [NSColor colorWithRed:0.98 green:0.72 blue:0.32 alpha:1.0];
 
     /* Header + Tab pills */
-    draw_text_ns(@"RECOMPETTA SETTINGS", CGRectMake(52, 34, 520, 44), titleFont, goldCol, NSTextAlignmentLeft);
+    draw_text_ns(@"RECOMPETTA SETTINGS", CGRectMake(52, 36, 460, 42), titleFont, goldCol, NSTextAlignmentLeft);
 
     CGRect tabRects[TAB_COUNT] = {
-        CGRectMake(676, 32, 186, 44),
-        CGRectMake(876, 32, 196, 44),
+        CGRectMake(548, 32, 162, 44),
+        CGRectMake(722, 32, 178, 44),
+        CGRectMake(912, 32, 160, 44),
     };
-    NSString *tabNames[TAB_COUNT] = { @"General", @"Controller" };
+    NSString *tabNames[TAB_COUNT] = { @"General", @"Controller", @"Steam" };
     for (int t = 0; t < TAB_COUNT; t++) {
         bool active = (t == g_tab);
         if (active) {
@@ -480,7 +561,7 @@ static void redraw_card_texture(id<MTLDevice> dev) {
             @"Close this menu and return to Bayonetta. All changes are saved to recompetta.ini automatically.",
         };
         descStr = descs[(g_sel >= 0 && g_sel < GENERAL_ROW_COUNT) ? g_sel : 0];
-    } else {
+    } else if (g_tab == TAB_CONTROLLER) {
         /* Controller Diagnostics Banner */
         CGRect banner = CGRectMake(48, 146, kCardW - 96, 68);
         cg_fill_rounded_rect(ctx, banner, 12, 0.12, 0.09, 0.20, 0.82);
@@ -595,6 +676,117 @@ static void redraw_card_texture(id<MTLDevice> dev) {
             @"Restores the controller lightbar and adaptive triggers to a neutral state when quitting Recompetta.",
         };
         descStr = descs[(g_sel >= 0 && g_sel < CTRL_ROW_COUNT) ? g_sel : 0];
+    } else {
+        /* Steam Achievements Status Banner */
+        BayoSteamStatus sst = {};
+        bayo_steam_get_status(&sst);
+
+        CGRect banner = CGRectMake(48, 146, kCardW - 96, 86);
+        cg_fill_rounded_rect(ctx, banner, 12, 0.12, 0.09, 0.20, 0.82);
+        cg_stroke_rounded_rect(ctx, banner, 12, 1.2, 0.85, 0.70, 0.36, 0.45);
+
+        NSString *line1 = nil;
+        NSColor *line1Col = textCol;
+        if (sst.state == BAYO_STEAM_STATE_CONNECTED) {
+            line1 = [NSString stringWithFormat:@"Connected to macOS Steam  ·  %s  (%llu)  ·  App 460790",
+                     sst.persona[0] ? sst.persona : "Steam User", (unsigned long long)sst.steam_id];
+            line1Col = onCol;
+        } else if (!sst.opt_in) {
+            line1 = @"Offline Shim Active  ·  Real Steam Achievements Disabled (Opt-In Off)";
+            line1Col = textCol;
+        } else {
+            line1 = [NSString stringWithFormat:@"Steam Opt-In Active  ·  %s  (using offline ledger fallback)",
+                     bayo_steam_state_name(sst.state)];
+            line1Col = warnCol;
+        }
+        draw_text_ns(line1, CGRectMake(66, 154, kCardW - 132, 24), diagFont, line1Col, NSTextAlignmentLeft);
+
+        NSString *steamCount = (sst.unlocked_steam >= 0)
+            ? [NSString stringWithFormat:@"Steam: %d / %d", sst.unlocked_steam, sst.total_achievements]
+            : @"Steam: —";
+        NSString *line2 = [NSString stringWithFormat:@"%@   ·   Local Ledger: %d / %d   ·   Pending Sync: %d",
+                           steamCount, sst.unlocked_local, sst.total_achievements, sst.unsynced_count];
+        draw_text_ns(line2, CGRectMake(66, 180, kCardW - 132, 24), diagFont, goldCol, NSTextAlignmentLeft);
+
+        NSString *line3 = sst.save_id_mismatch
+            ? [NSString stringWithFormat:@"Save SteamID mismatch (saves=%llu) — saves kept untouched; set BAYO_STEAM_ID to override",
+               (unsigned long long)sst.save_steam_id]
+            : [NSString stringWithFormat:@"Status: %s   ·   Saves remain local (RemoteStorage not forwarded)",
+               sst.last_store_status[0] ? sst.last_store_status : "Ready"];
+        draw_text_ns(line3, CGRectMake(66, 204, kCardW - 132, 22), diagFont,
+                     sst.save_id_mismatch ? warnCol : mutedCol, NSTextAlignmentLeft);
+
+        NSString *enVal = sst.opt_in ? (sst.env_forced ? @"ON (env)" : @"ON") : @"OFF";
+        NSString *connVal = (sst.state == BAYO_STEAM_STATE_CONNECTED) ? @"Connected"
+                          : (!sst.opt_in ? @"Offline" : @"Reconnect ↻");
+        NSString *syncVal = nil;
+        if (sst.state != BAYO_STEAM_STATE_CONNECTED) {
+            syncVal = (sst.unsynced_count > 0)
+                ? [NSString stringWithFormat:@"%d Queued (Offline)", sst.unsynced_count]
+                : @"Offline";
+        } else if (sst.unsynced_count == 0) {
+            syncVal = @"All Synced";
+        } else if (g_steam_sync_armed) {
+            syncVal = [NSString stringWithFormat:@"Confirm Sync (%d)?", sst.unsynced_count];
+        } else {
+            syncVal = [NSString stringWithFormat:@"Sync %d Pending →", sst.unsynced_count];
+        }
+        NSString *toastVal = bayo_steam_get_toasts_enabled() ? @"ON" : @"OFF";
+
+        NSString *labels[STEAM_ROW_COUNT] = {
+            @"Steam Achievements",
+            @"Steam Connection",
+            @"Sync Offline Backlog",
+            @"Achievement Toasts",
+        };
+        NSString *values[STEAM_ROW_COUNT] = {
+            enVal, connVal, syncVal, toastVal
+        };
+
+        const CGFloat rowStartY = 250;
+        const CGFloat rowH = 74;
+        const CGFloat rowGap = 12;
+
+        for (int r = 0; r < STEAM_ROW_COUNT; r++) {
+            CGFloat y = rowStartY + r * (rowH + rowGap);
+            CGRect rr = CGRectMake(48, y, kCardW - 96, rowH);
+            bool sel = (r == g_sel);
+            if (sel) {
+                cg_fill_rounded_rect(ctx, rr, 14, 0.25, 0.17, 0.36, 0.78);
+                cg_stroke_rounded_rect(ctx, rr, 14, 2.0, 0.93, 0.79, 0.46, 0.95);
+                cg_fill_rounded_rect(ctx, CGRectMake(54, y + 12, 6, rowH - 24), 3, 0.95, 0.80, 0.44, 1.0);
+            } else {
+                cg_fill_rounded_rect(ctx, rr, 14, 0.10, 0.09, 0.16, 0.65);
+                cg_stroke_rounded_rect(ctx, rr, 14, 1.0, 1.0, 1.0, 1.0, 0.08);
+            }
+
+            draw_text_ns(labels[r], CGRectMake(78, y + 20, 480, 34),
+                         labelFont, sel ? goldCol : textCol, NSTextAlignmentLeft);
+
+            CGRect pill = CGRectMake(kCardW - 404, y + 13, 336, 48);
+            cg_fill_rounded_rect(ctx, pill, 10, sel ? 0.14 : 0.07, sel ? 0.10 : 0.06, sel ? 0.22 : 0.12, 0.92);
+            cg_stroke_rounded_rect(ctx, pill, 10, 1.2, 0.85, 0.70, 0.36, sel ? 0.75 : 0.25);
+
+            NSColor *vc = sel ? goldCol : textCol;
+            if (r == SROW_ENABLE) vc = sst.opt_in ? onCol : offCol;
+            else if (r == SROW_RECONNECT) vc = (sst.state == BAYO_STEAM_STATE_CONNECTED) ? onCol : (sst.opt_in ? warnCol : offCol);
+            else if (r == SROW_SYNC) vc = g_steam_sync_armed ? warnCol : ((sst.state == BAYO_STEAM_STATE_CONNECTED && sst.unsynced_count > 0) ? onCol : offCol);
+            else if (r == SROW_TOASTS) vc = bayo_steam_get_toasts_enabled() ? onCol : offCol;
+
+            NSString *valDisplay = (r == SROW_ENABLE || r == SROW_TOASTS)
+                ? [NSString stringWithFormat:@"‹   %@   ›", values[r]]
+                : values[r];
+            draw_text_ns(valDisplay, CGRectMake(pill.origin.x + 8, y + 21, pill.size.width - 16, 32),
+                         valFont, vc, NSTextAlignmentCenter);
+        }
+
+        NSString *descs[STEAM_ROW_COUNT] = {
+            @"Unofficial opt-in. Uses your running macOS Steam client (App ID 460790) to unlock earned achievements. Friends will see you playing Bayonetta and playtime may accrue.",
+            @"Connects directly to Steam.app's local steamclient.dylib (no extra files needed). Press Enter / A to retry if you just opened Steam.",
+            @"Pushes achievements recorded offline in Recompetta to your real Steam profile (requires confirmation). Never clears or re-locks achievements.",
+            @"Displays Recompetta's native Metal unlock toast when an achievement triggers (recommended since Steam's overlay does not attach).",
+        };
+        descStr = descs[(g_sel >= 0 && g_sel < STEAM_ROW_COUNT) ? g_sel : 0];
     }
 
     /* Contextual description box */
@@ -704,6 +896,10 @@ extern "C" void bayo_config_load(void) {
             else if (strcmp(v, "light") == 0)  bayo_ds_set_trigger_strength(BAYO_TRIGGERS_LIGHT);
             else if (strcmp(v, "strong") == 0) bayo_ds_set_trigger_strength(BAYO_TRIGGERS_STRONG);
             else                               bayo_ds_set_trigger_strength(BAYO_TRIGGERS_MEDIUM);
+        } else if (strcmp(k, "steam_achievements") == 0) {
+            bayo_steam_set_enabled_from_config(atoi(v) != 0);
+        } else if (strcmp(k, "achievement_toasts") == 0) {
+            bayo_steam_set_toasts_enabled(atoi(v) != 0);
         }
     }
     fclose(f);
@@ -752,6 +948,8 @@ extern "C" void bayo_config_save(void) {
     fprintf(f, "player_led=%d\n", bayo_ds_get_player_led() ? 1 : 0);
     fprintf(f, "restore_led_on_exit=%d\n", bayo_ds_get_restore_on_exit() ? 1 : 0);
     fprintf(f, "adaptive_triggers=%s\n", ts_s);
+    fprintf(f, "steam_achievements=%d\n", bayo_steam_get_enabled() ? 1 : 0);
+    fprintf(f, "achievement_toasts=%d\n", bayo_steam_get_toasts_enabled() ? 1 : 0);
     fclose(f);
     rename(tmp, path);
 }
@@ -766,6 +964,30 @@ extern "C" bool bayo_overlay_is_open(void) {
         if (test_open) g_open = true;
     }
     return g_open;
+}
+
+extern "C" void bayo_overlay_show_achievement_toast(const char *title, const char *subtitle, bool on_steam) {
+    if (!title || !title[0]) return;
+    pthread_mutex_lock(&g_toast_mtx);
+    if (g_toast_q_cnt < 8) {
+        ToastItem *it = &g_toast_q[g_toast_q_cnt++];
+        snprintf(it->title, sizeof(it->title), "%s", title);
+        snprintf(it->subtitle, sizeof(it->subtitle), "%s", subtitle ? subtitle : "");
+        it->on_steam = on_steam;
+    }
+    pthread_mutex_unlock(&g_toast_mtx);
+}
+
+static bool toast_has_active_or_queued(void) {
+    if (g_toast_active) return true;
+    pthread_mutex_lock(&g_toast_mtx);
+    bool any = (g_toast_q_cnt > 0);
+    pthread_mutex_unlock(&g_toast_mtx);
+    return any;
+}
+
+extern "C" bool bayo_overlay_needs_render(void) {
+    return bayo_overlay_is_open() || toast_has_active_or_queued();
 }
 
 extern "C" bool bayo_overlay_input_blocked(void) {
@@ -831,11 +1053,13 @@ bool bayo_overlay_handle_sdl_event(const SDL_Event *ev) {
             case SDL_SCANCODE_UP:
             case SDL_SCANCODE_W:
                 g_sel = (g_sel - 1 + rcnt) % rcnt;
+                g_steam_sync_armed = false;
                 g_dirty = true;
                 return true;
             case SDL_SCANCODE_DOWN:
             case SDL_SCANCODE_S:
                 g_sel = (g_sel + 1) % rcnt;
+                g_steam_sync_armed = false;
                 g_dirty = true;
                 return true;
             case SDL_SCANCODE_LEFT:
@@ -865,18 +1089,19 @@ bool bayo_overlay_handle_sdl_event(const SDL_Event *ev) {
             float cy = (my - g_card_win_y) * ((float)kCardH / g_card_win_h);
             bool inside = (cx >= 0 && cx <= kCardW && cy >= 0 && cy <= kCardH);
             if (inside && ev->type == SDL_EVENT_MOUSE_BUTTON_DOWN && ev->button.button == 1 && cy >= 32.0f && cy <= 76.0f) {
-                if (cx >= 676.0f && cx <= 862.0f) { switch_tab(TAB_GENERAL); return true; }
-                if (cx >= 876.0f && cx <= 1072.0f) { switch_tab(TAB_CONTROLLER); return true; }
+                if (cx >= 548.0f && cx <= 710.0f) { switch_tab(TAB_GENERAL); return true; }
+                if (cx >= 722.0f && cx <= 900.0f) { switch_tab(TAB_CONTROLLER); return true; }
+                if (cx >= 912.0f && cx <= 1072.0f) { switch_tab(TAB_STEAM); return true; }
             }
             if (inside && cx >= 48 && cx <= kCardW - 48) {
                 int rcnt = current_row_count();
-                float rowStartY = (g_tab == TAB_GENERAL) ? 154.0f : 226.0f;
-                float rowH      = (g_tab == TAB_GENERAL) ? 74.0f  : 58.0f;
-                float rowStride = (g_tab == TAB_GENERAL) ? 86.0f  : 66.0f;
+                float rowStartY = (g_tab == TAB_GENERAL) ? 154.0f : ((g_tab == TAB_CONTROLLER) ? 226.0f : 250.0f);
+                float rowH      = (g_tab == TAB_CONTROLLER) ? 58.0f : 74.0f;
+                float rowStride = (g_tab == TAB_CONTROLLER) ? 66.0f : 86.0f;
                 for (int r = 0; r < rcnt; r++) {
                     float ry = rowStartY + r * rowStride;
                     if (cy >= ry && cy <= ry + rowH) {
-                        if (g_sel != r) { g_sel = r; g_dirty = true; }
+                        if (g_sel != r) { g_sel = r; g_steam_sync_armed = false; g_dirty = true; }
                         if (ev->type == SDL_EVENT_MOUSE_BUTTON_DOWN && ev->button.button == 1) {
                             /* Clicking left half of value pill decrements; right half / label increments */
                             float pill_l = (float)(kCardW - 404);
@@ -938,10 +1163,12 @@ void bayo_overlay_poll_gamepad(SDL_Gamepad *gp) {
 
         if ((up && !g_prev_up) || (sy == -1 && (g_stick_y_dir != -1 || t >= g_stick_y_next_ms))) {
             g_sel = (g_sel - 1 + rcnt) % rcnt;
+            g_steam_sync_armed = false;
             g_dirty = true;
             g_stick_y_next_ms = t + (g_stick_y_dir != -1 ? 300 : 140);
         } else if ((down && !g_prev_down) || (sy == +1 && (g_stick_y_dir != +1 || t >= g_stick_y_next_ms))) {
             g_sel = (g_sel + 1) % rcnt;
+            g_steam_sync_armed = false;
             g_dirty = true;
             g_stick_y_next_ms = t + (g_stick_y_dir != +1 ? 300 : 140);
         }
@@ -965,8 +1192,75 @@ void bayo_overlay_poll_gamepad(SDL_Gamepad *gp) {
     g_prev_l1 = l1; g_prev_r1 = r1;
 }
 
+static void redraw_toast_texture(id<MTLDevice> dev, float alpha) {
+    if (!g_toast_pixels) {
+        g_toast_pixels = (uint8_t *)calloc((size_t)kToastW * (size_t)kToastH * 4u, 1);
+    } else {
+        memset(g_toast_pixels, 0, (size_t)kToastW * (size_t)kToastH * 4u);
+    }
+    if (!g_toast_tex) {
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                      width:kToastW height:kToastH mipmapped:NO];
+        td.storageMode = MTLStorageModeShared;
+        td.usage = MTLTextureUsageShaderRead;
+        g_toast_tex = [dev newTextureWithDescriptor:td];
+    }
+
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(g_toast_pixels, kToastW, kToastH, 8, kToastW * 4, cs,
+                                             (uint32_t)kCGBitmapByteOrder32Little | (uint32_t)kCGImageAlphaPremultipliedFirst);
+    CGColorSpaceRelease(cs);
+
+    CGContextSetAlpha(ctx, alpha);
+    CGContextTranslateCTM(ctx, 0, kToastH);
+    CGContextScaleCTM(ctx, 1.0, -1.0);
+
+    NSGraphicsContext *nsgc = [NSGraphicsContext graphicsContextWithCGContext:ctx flipped:YES];
+    [NSGraphicsContext saveGraphicsState];
+    [NSGraphicsContext setCurrentContext:nsgc];
+
+    cg_fill_rounded_rect(ctx, CGRectMake(6, 6, kToastW - 12, kToastH - 12), 18, 0.06, 0.05, 0.11, 0.94);
+    cg_stroke_rounded_rect(ctx, CGRectMake(8, 8, kToastW - 16, kToastH - 16), 16, 2.2, 0.90, 0.74, 0.38, 0.92);
+    /* Left trophy badge */
+    cg_fill_rounded_rect(ctx, CGRectMake(20, 22, 88, 92), 14, 0.24, 0.16, 0.36, 0.92);
+    cg_stroke_rounded_rect(ctx, CGRectMake(20, 22, 88, 92), 14, 1.5, 0.93, 0.79, 0.46, 0.85);
+
+    NSFont *iconFont   = [NSFont systemFontOfSize:44 weight:NSFontWeightBold];
+    NSFont *kickerFont = [NSFont systemFontOfSize:15 weight:NSFontWeightBold];
+    NSFont *tTitleFont = [NSFont systemFontOfSize:24 weight:NSFontWeightBold];
+    NSFont *tSubFont   = [NSFont systemFontOfSize:17 weight:NSFontWeightMedium];
+
+    NSColor *goldCol  = [NSColor colorWithRed:0.95 green:0.80 blue:0.45 alpha:1.0];
+    NSColor *textCol  = [NSColor colorWithRed:0.96 green:0.95 blue:0.98 alpha:1.0];
+    NSColor *mutedCol = [NSColor colorWithRed:0.74 green:0.72 blue:0.81 alpha:1.0];
+    NSColor *steamCol = [NSColor colorWithRed:0.42 green:0.92 blue:0.65 alpha:1.0];
+
+    draw_text_ns(@"★", CGRectMake(20, 36, 88, 56), iconFont, goldCol, NSTextAlignmentCenter);
+
+    NSString *kicker = g_toast_cur.on_steam ? @"ACHIEVEMENT UNLOCKED  ·  STEAM" : @"ACHIEVEMENT UNLOCKED  ·  LOCAL";
+    draw_text_ns(kicker, CGRectMake(126, 22, kToastW - 150, 22), kickerFont,
+                 g_toast_cur.on_steam ? steamCol : goldCol, NSTextAlignmentLeft);
+
+    NSString *titleNs = [NSString stringWithUTF8String:g_toast_cur.title];
+    draw_text_ns(titleNs ? titleNs : @"Achievement", CGRectMake(126, 46, kToastW - 150, 34),
+                 tTitleFont, textCol, NSTextAlignmentLeft);
+
+    NSString *subNs = [NSString stringWithUTF8String:g_toast_cur.subtitle];
+    draw_text_ns(subNs ? subNs : @"", CGRectMake(126, 84, kToastW - 150, 28),
+                 tSubFont, mutedCol, NSTextAlignmentLeft);
+
+    [NSGraphicsContext restoreGraphicsState];
+    CGContextRelease(ctx);
+
+    [g_toast_tex replaceRegion:MTLRegionMake2D(0, 0, kToastW, kToastH)
+                   mipmapLevel:0
+                     withBytes:g_toast_pixels
+                   bytesPerRow:kToastW * 4u];
+    g_toast_tex_dirty = false;
+}
+
 /* ============================================================================
- * Metal Overlay Compositor (0.00 ms when closed)
+ * Metal Overlay & Achievement Toast Compositor (0.00 ms when idle)
  * ============================================================================ */
 void bayo_overlay_render(id<MTLDevice> dev,
                          id<MTLCommandBuffer> cmd,
@@ -974,37 +1268,57 @@ void bayo_overlay_render(id<MTLDevice> dev,
                          id<MTLFunction> blit_vs,
                          id<MTLFunction> blit_ps,
                          id<MTLSamplerState> sampler) {
-    if (!g_open || !dev || !cmd || !dst_tex || !blit_vs || !blit_ps || !sampler) return;
+    if (!dev || !cmd || !dst_tex || !blit_vs || !blit_ps || !sampler) return;
+
+    uint64_t t = now_ms();
+
+    /* Advance toast queue */
+    if (g_toast_active && (t - g_toast_start_ms >= kToastDurationMs)) {
+        g_toast_active = false;
+    }
+    if (!g_toast_active) {
+        pthread_mutex_lock(&g_toast_mtx);
+        if (g_toast_q_cnt > 0) {
+            g_toast_cur = g_toast_q[0];
+            if (g_toast_q_cnt > 1) {
+                memmove(&g_toast_q[0], &g_toast_q[1], sizeof(ToastItem) * (size_t)(g_toast_q_cnt - 1));
+            }
+            g_toast_q_cnt--;
+            g_toast_active = true;
+            g_toast_start_ms = t;
+            g_toast_tex_dirty = true;
+        }
+        pthread_mutex_unlock(&g_toast_mtx);
+    }
+
+    if (!g_open && !g_toast_active) return;
 
     ensure_overlay_metal(dev, blit_vs, blit_ps, dst_tex.pixelFormat);
     if (!g_overlay_pso || !g_dim_tex) return;
 
-    uint64_t t = now_ms();
-    if (g_dirty || !g_card_tex || (t - g_last_fps_redraw_ms >= 500)) {
+    double dw = (double)dst_tex.width;
+    double dh = (double)dst_tex.height;
+
+    if (g_open && (g_dirty || !g_card_tex || (t - g_last_fps_redraw_ms >= 500))) {
         redraw_card_texture(dev);
     }
 
-    double dw = (double)dst_tex.width;
-    double dh = (double)dst_tex.height;
-    /* Fit card cleanly at ~62% screen height (clamped to <= 88% width) */
-    double target_h = dh * 0.68;
-    if (target_h > (double)kCardH * 1.35) target_h = (double)kCardH * 1.35;
-    double scale = target_h / (double)kCardH;
-    if ((double)kCardW * scale > dw * 0.88) scale = (dw * 0.88) / (double)kCardW;
-    double cw = (double)kCardW * scale;
-    double ch = (double)kCardH * scale;
-    double cx = (dw - cw) * 0.5;
-    double cy = (dh - ch) * 0.5;
-
-    /* Record card bounds in SDL window points for accurate mouse hit-testing */
-    if (g_sdl_window && dw > 0 && dh > 0) {
-        int ww = 0, wh = 0;
-        SDL_GetWindowSize(g_sdl_window, &ww, &wh);
-        if (ww > 0 && wh > 0) {
-            g_card_win_x = (float)(cx * (double)ww / dw);
-            g_card_win_y = (float)(cy * (double)wh / dh);
-            g_card_win_w = (float)(cw * (double)ww / dw);
-            g_card_win_h = (float)(ch * (double)wh / dh);
+    float toast_alpha = 1.0f;
+    double toast_slide = 0.0;
+    if (g_toast_active) {
+        uint64_t elapsed = t - g_toast_start_ms;
+        if (elapsed < 260) {
+            float p = (float)elapsed / 260.0f;
+            toast_alpha = p;
+            toast_slide = (1.0 - (double)p) * (1.0 - (double)p);
+            g_toast_tex_dirty = true;
+        } else if (elapsed > kToastDurationMs - 450) {
+            float p = (float)(kToastDurationMs - elapsed) / 450.0f;
+            toast_alpha = p < 0.0f ? 0.0f : p;
+            g_toast_tex_dirty = true;
+        }
+        if (g_toast_tex_dirty || !g_toast_tex) {
+            redraw_toast_texture(dev, toast_alpha);
         }
     }
 
@@ -1019,17 +1333,55 @@ void bayo_overlay_render(id<MTLDevice> dev,
     [enc setVertexBytes:uv_full length:sizeof(uv_full) atIndex:0];
     [enc setFragmentSamplerState:sampler atIndex:0];
 
-    /* 1. Full-screen subtle dark vignette backdrop */
-    MTLViewport vp_full = { 0.0, 0.0, dw, dh, 0.0, 1.0 };
-    [enc setViewport:vp_full];
-    [enc setFragmentTexture:g_dim_tex atIndex:0];
-    [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+    if (g_open) {
+        /* Fit card cleanly at ~68% screen height (clamped to <= 88% width) */
+        double target_h = dh * 0.68;
+        if (target_h > (double)kCardH * 1.35) target_h = (double)kCardH * 1.35;
+        double scale = target_h / (double)kCardH;
+        if ((double)kCardW * scale > dw * 0.88) scale = (dw * 0.88) / (double)kCardW;
+        double cw = (double)kCardW * scale;
+        double ch = (double)kCardH * scale;
+        double cx = (dw - cw) * 0.5;
+        double cy = (dh - ch) * 0.5;
 
-    /* 2. Centered Retina settings card */
-    MTLViewport vp_card = { cx, cy, cw, ch, 0.0, 1.0 };
-    [enc setViewport:vp_card];
-    [enc setFragmentTexture:g_card_tex atIndex:0];
-    [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+        if (g_sdl_window && dw > 0 && dh > 0) {
+            int ww = 0, wh = 0;
+            SDL_GetWindowSize(g_sdl_window, &ww, &wh);
+            if (ww > 0 && wh > 0) {
+                g_card_win_x = (float)(cx * (double)ww / dw);
+                g_card_win_y = (float)(cy * (double)wh / dh);
+                g_card_win_w = (float)(cw * (double)ww / dw);
+                g_card_win_h = (float)(ch * (double)wh / dh);
+            }
+        }
+
+        /* 1. Full-screen subtle dark vignette backdrop */
+        MTLViewport vp_full = { 0.0, 0.0, dw, dh, 0.0, 1.0 };
+        [enc setViewport:vp_full];
+        [enc setFragmentTexture:g_dim_tex atIndex:0];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+
+        /* 2. Centered Retina settings card */
+        MTLViewport vp_card = { cx, cy, cw, ch, 0.0, 1.0 };
+        [enc setViewport:vp_card];
+        [enc setFragmentTexture:g_card_tex atIndex:0];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+    }
+
+    if (g_toast_active && g_toast_tex) {
+        double tscale = (dh * 0.095) / (double)kToastH;
+        if (tscale > 1.05) tscale = 1.05;
+        if (tscale < 0.55) tscale = 0.55;
+        double tw = (double)kToastW * tscale;
+        double th = (double)kToastH * tscale;
+        double margin = 28.0 * tscale;
+        double tx = dw - tw - margin + toast_slide * (tw * 0.25);
+        double ty = dh - th - margin;
+        MTLViewport vp_toast = { tx, ty, tw, th, 0.0, 1.0 };
+        [enc setViewport:vp_toast];
+        [enc setFragmentTexture:g_toast_tex atIndex:0];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+    }
 
     [enc endEncoding];
 }

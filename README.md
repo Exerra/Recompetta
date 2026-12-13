@@ -30,7 +30,8 @@ Because Recompetta compiles `Bayonetta.exe` natively to ARM64 and owns the rende
   - **Dynamic lightbar & player LEDs:** Reacts live to Witch Time (lavender-white flash → Umbran violet), low health (red pulse), active combat, Torture/Climax QTEs, cutscenes (dimmed), pause, and menus — plus `Health` gradient, `Fixed Color` presets, brightness control, 5-dot player slot LEDs, and automatic neutral reset on exit/disconnect.
   - **Tuned rumble & controller diagnostics:** Custom DualSense actuator rumble curve + `0%–100%` strength slider, plus live battery percentage, charging state, USB/Bluetooth indicator, and capability badges in the overlay.
 - **Dynamic PS5 / Xbox button prompts:** Automatically switches in-game HUD and QTE prompts to Retina PS5 DualSense glyphs when a PlayStation pad is connected (or toggle live with `F8`), without modifying any game archives.
-- **Native Metal in-game settings overlay (`F1`, `Cmd+,`, or `L1+R1+Options`):** Two-tab (`General` | `Controller`) Retina UI rendered directly in Metal with zero overhead when closed, auto-saved to `recompetta.ini`, including live FPS/battery status and practice cheats (`God Mode`, `One-Hit Kill`).
+- **Native Metal in-game settings overlay (`F1`, `Cmd+,`, or `L1+R1+Options`):** Three-tab (`General` | `Controller` | `Steam`) Retina UI rendered directly in Metal with zero overhead when closed, auto-saved to `recompetta.ini`, including live FPS/battery status, achievement unlock toasts, and practice cheats (`God Mode`, `One-Hit Kill`).
+- **Optional native macOS Steam achievements:** Opt-in integration (`F1` → `Steam` or `BAYO_STEAM_ACHIEVEMENTS=1`, default off) that talks directly to your running macOS Steam client for Bayonetta (App ID `460790`), plus an automatic offline achievement ledger (`achievements.tsv`) with one-click backlog sync.
 - **Native Apple Silicon + Metal without translation layers:** No Wine, CrossOver, DXVK, or Rosetta overhead; all 568 shaders are AOT-compiled to Metal (no shader-compilation stutter), with native macOS Fullscreen Spaces and automatic cross-account Windows save adoption.
 
 ---
@@ -202,7 +203,8 @@ open Recompetta.app
 
 | Variable | Meaning |
 |---|---|
-| `BAYO_STEAM_ID` | SteamID64 (decimal or `0x…`) to use; defaults to the ID found in your saves |
+| `BAYO_STEAM_ACHIEVEMENTS=1` | Enable opt-in native macOS Steam achievements (default `0`; also configurable in `F1` → `Steam`) |
+| `BAYO_STEAM_ID` | SteamID64 (decimal or `0x…`) to use; defaults to the connected Steam account or the ID found in your saves |
 | `BAYO_STRETCH=1` | Stretch the 16:9 image to the whole backbuffer instead of letterboxing |
 | `BAYO_WINDOWED=1` | Same as `--windowed` |
 | `BAYO_GOD_MODE=1` | Start with god mode enabled (toggle in game with `F10`) |
@@ -214,7 +216,7 @@ open Recompetta.app
 
 | Key | Action |
 |---|---|
-| `F1`, `Cmd+,`, `L1+R1+Options` | Open/close in-game Settings overlay (`General` / `Controller` tabs) |
+| `F1`, `Cmd+,`, `L1+R1+Options` | Open/close in-game Settings overlay (`General` / `Controller` / `Steam` tabs) |
 | `F2` | Toggle High Refresh Rate (display Hz) vs stock 60 FPS live |
 | `Alt+Enter`, `Cmd+Ctrl+F`, `F11` | Toggle fullscreen |
 | `F8` | Cycle controller icon style (Auto → PS5 → Xbox) |
@@ -224,16 +226,44 @@ open Recompetta.app
 | `F7` | Cycle which effect shader is hidden (graphics debugging) |
 | `F5` | Toggle white-texture rendering of the selected effect shader (shows its raw quad geometry) |
 
-## 8. Saves
+## 8. Saves & Steam Achievements
 
 - **macOS:** `~/Library/Application Support/Bayonetta/` (`system_data`, `data00`–`data99`,
-  plus `bayo.log`)
+  `achievements.tsv`, `recompetta.ini`, plus `bayo.log`)
 - **Windows (Steam):** `…/Steam/userdata/<SteamID3>/460790/remote/` or
   `%USERPROFILE%\Documents\Bayonetta\`
 
 Just copy your Windows save files into the macOS folder. The port reads the SteamID
 embedded in the saves and adopts it automatically, so saves from another account load
 too (originals are backed up before any re-signing).
+
+### Native macOS Steam Achievements (opt-in, unofficial)
+
+Recompetta ships with an offline Steam shim by default — zero Valve binaries or SDK
+headers are included in this repository. If you own Bayonetta on Steam and want
+achievements earned in Recompetta to unlock on your real Steam profile:
+
+1. Open the native macOS **Steam** app and log into the account that owns Bayonetta (`460790`).
+   You do **not** need to add Recompetta as a Non-Steam game or copy `libsteam_api.dylib` —
+   Recompetta loads Steam's own universal `steamclient.dylib` directly from your local
+   Steam installation (`~/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamclient.dylib`).
+2. Enable **Steam Achievements** in `F1` → **Steam** (saved to `recompetta.ini`), or launch
+   with `BAYO_STEAM_ACHIEVEMENTS=1`.
+
+**What to know before enabling:**
+- **Unofficial integration:** This initializes an unofficial native macOS process as App ID
+  `460790` against your local Steam client. Only achievements awarded by the game itself are
+  forwarded; `ClearAchievement` and `ResetAllStats` are always blocked.
+- **Presence & playtime:** While enabled and connected, Steam friends will see you playing
+  Bayonetta and Steam may accrue playtime.
+- **Saves stay local:** `ISteamRemoteStorage` is never forwarded to Steam Cloud. If existing
+  saves carry a different real SteamID than your logged-in Steam account, Recompetta warns
+  instead of silently re-signing them.
+- **Offline ledger & backlog sync:** Even when Steam achievements are off or Steam is closed,
+  game-awarded achievements are recorded in `~/Library/Application Support/Bayonetta/achievements.tsv`
+  with an in-game Metal toast notification. Whenever you connect to Steam later, open
+  `F1` → **Steam** → **Sync Offline Backlog** (with confirmation) to push earned offline
+  achievements without double-unlocking or clearing anything.
 
 ## 9. Controller icons
 

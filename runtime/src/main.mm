@@ -13,6 +13,7 @@
 #include "bayo_hrr.h"
 #include "bayo_overlay.h"
 #include "bayo_dualsense.h"
+#include "bayo_steam.h"
 
 extern void bayo_set_icon_style_override(int mode);
 extern void bayo_set_start_windowed(bool windowed);
@@ -156,6 +157,11 @@ int main(int argc, char **argv) {
         const char *env_win = getenv("BAYO_WINDOWED");
         if (env_win && atoi(env_win) != 0) bayo_set_start_windowed(true);
 
+        const char *env_steam_ach = getenv("BAYO_STEAM_ACHIEVEMENTS");
+        if (env_steam_ach && env_steam_ach[0]) {
+            bayo_steam_set_enabled_from_env(atoi(env_steam_ach) != 0);
+        }
+
         for (int i = 1; i < argc; i++) {
             if (strcmp(argv[i], "--trace-imports") == 0) {
                 g_trace_imports = 1;
@@ -239,6 +245,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "============================================================\n");
 
         int rc = bayo_runtime_run(exe_path);
+        bayo_steam_shutdown();
         bayo_ds_shutdown();
         SDL_Quit();
         return rc;

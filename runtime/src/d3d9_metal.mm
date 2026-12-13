@@ -24,6 +24,7 @@
 #include "bayo_rt.h"
 #include "bayo_hrr.h"
 #include "bayo_overlay.h"
+#include "bayo_steam.h"
 #ifndef BAYO_RUNTIME_SHADER_INDEX
 #include "bayonetta_shaders_index.h"
 #endif
@@ -2023,7 +2024,7 @@ static void dev_Present(XCtx *c, void *u) {
     bool do_ss = do_f9 || (ss_path && (d->frame_count == 500 || d->frame_count == 660 || d->frame_count == 820 || trace_this_frame(d)));
     id<MTLTexture> ss_tex = do_ss && d->cur_drawable ? d->cur_drawable.texture : nil;
     if (d->cur_cmd && d->cur_drawable) {
-        if (bayo_overlay_is_open()) {
+        if (bayo_overlay_needs_render()) {
             bayo_overlay_render(d->dev, d->cur_cmd, d->cur_drawable.texture, d->blit_vs, d->blit_ps, d->default_sampler);
         }
         [d->cur_cmd presentDrawable:d->cur_drawable];
@@ -2057,6 +2058,7 @@ static void dev_Present(XCtx *c, void *u) {
         fprintf(stderr, "[d3d9] === F9 FRAME #%llu DUMP BEGIN ===\n", (unsigned long long)d->frame_count);
     }
     bayo_hrr_pace_frame();
+    bayo_steam_tick();
     dev_log_frame_stats(d, "Frame");
     d->draw_calls_frame = 0;
     if ([NSThread isMainThread]) bayo_pump_sdl_events();
@@ -2067,7 +2069,7 @@ static void dev_PresentEx(XCtx *c, void *u) {
     D3D9Device *d = (D3D9Device *)u;
     dev_end_encoder(d);
     if (d->cur_cmd && d->cur_drawable) {
-        if (bayo_overlay_is_open()) {
+        if (bayo_overlay_needs_render()) {
             bayo_overlay_render(d->dev, d->cur_cmd, d->cur_drawable.texture, d->blit_vs, d->blit_ps, d->default_sampler);
         }
         [d->cur_cmd presentDrawable:d->cur_drawable];
@@ -2081,6 +2083,7 @@ static void dev_PresentEx(XCtx *c, void *u) {
     d->frame_count++;
     g_bayo_frame_count = d->frame_count;
     bayo_hrr_pace_frame();
+    bayo_steam_tick();
     dev_log_frame_stats(d, "PresentEx Frame");
     d->draw_calls_frame = 0;
     if ([NSThread isMainThread]) bayo_pump_sdl_events();
