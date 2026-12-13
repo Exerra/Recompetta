@@ -20,6 +20,100 @@ constexpr uint16_t kSonyVendorId        = 0x054Cu;
 constexpr uint16_t kDualSensePid        = 0x0CE6u;
 constexpr uint16_t kDualSenseEdgePid    = 0x0DF2u;
 
+/* Verified Bayonetta.exe (Steam, TS=0x591AD330) guest RAM addresses */
+constexpr u32 kAddrPlayer        = 0x00EF5A60u;
+constexpr u32 kAddrSceneState    = 0x00EF5A70u;
+constexpr u32 kAddrEnemyLockedOn = 0x00F2B744u;
+constexpr u32 kAddrStateFlags    = 0x051ADE24u; /* STA  */
+constexpr u32 kAddrStateFlags2   = 0x051ADE28u; /* STA2 */
+constexpr u32 kAddrPlayerMagic   = 0x05AA74ACu; /* float, 800.0f = 1 full orb */
+constexpr u32 kAddrFocusPause    = 0x05BB941Cu;
+
+constexpr u32 kScenePlayed       = 3u;
+/* STA flags */
+constexpr u32 kStaScenario       = 0x80000000u;
+constexpr u32 kStaEvent          = 0x40000000u;
+constexpr u32 kStaDieDemo        = 0x20000000u;
+constexpr u32 kStaContinueStart  = 0x10000000u;
+constexpr u32 kStaContinue       = 0x08000000u;
+constexpr u32 kStaIdOnly         = 0x04000000u;
+constexpr u32 kStaSuspend        = 0x01000000u;
+constexpr u32 kStaSoftEvent      = 0x00400000u;
+constexpr u32 kStaItemSelect     = 0x00008000u;
+constexpr u32 kStaRoomReading    = 0x00002000u;
+constexpr u32 kStaPause          = 0x00000200u;
+constexpr u32 kStaGameLoad       = 0x00000001u;
+/* STA2 flags */
+constexpr u32 kSta2MovieOnly     = 0x80000000u;
+constexpr u32 kSta2ShopPause     = 0x10000000u;
+
+/* Pl0000 (LocalPlayer) offsets verified against recomp/gen/src/page_008b.c */
+constexpr u32 kPlMoveId          = 0x0034Cu;
+constexpr u32 kPlMovePart        = 0x00350u;
+constexpr u32 kPlHp              = 0x006B4u;
+constexpr u32 kPlHpMax           = 0x006BCu;
+constexpr u32 kPlRapidType       = 0x93A1Cu;
+constexpr u32 kPlLimbRHandShoot  = 0x93AC0u + 0x74u;
+constexpr u32 kPlLimbLHandShoot  = 0x93C50u + 0x74u;
+constexpr u32 kPlLimbRLegShoot   = 0x93DE0u + 0x74u;
+constexpr u32 kPlLimbLLegShoot   = 0x93F70u + 0x74u;
+constexpr u32 kPlDodgeCount      = 0x94794u;
+constexpr u32 kPlBatWithinFrames = 0x94878u;
+constexpr u32 kPlWitchTimeDur    = 0x95D5Cu;
+constexpr u32 kPlWitchTimeMax    = 0x95D60u;
+constexpr u32 kPlForm            = 0x96B24u;
+constexpr u32 kPlEnemyCount      = 0x96B34u;
+constexpr u32 kPlMinStructSpan   = 0x96D00u;
+
+struct GameStateSnap {
+    bool    in_gameplay;
+    bool    paused;
+    bool    cutscene;
+    bool    menu_or_load;
+    bool    death_screen;
+    bool    in_combat;
+    bool    hp_valid;
+    int32_t hp;
+    int32_t hp_max;
+    float   witch_time;
+    float   witch_time_max;
+    float   bat_within;
+    int32_t dodge_count;
+    int32_t rapid_type;
+    int32_t move_id;
+    int32_t move_part;
+    bool    limb_shooting;
+    float   magic;
+};
+
+/* SDL3 HIDAPI PS5 47-byte effects payload (matches SDL_hidapi_ps5.c DS5EffectsState_t). */
+#pragma pack(push, 1)
+struct DS5EffectsPacket {
+    uint8_t ucEnableBits1;              /* 0: 0x01 rumble, 0x02 disable audio haptics, 0x04 R trig, 0x08 L trig */
+    uint8_t ucEnableBits2;              /* 1: 0x01 mic LED, 0x04 lightbar, 0x08 LED reset, 0x10 player LEDs */
+    uint8_t ucRumbleRight;              /* 2 */
+    uint8_t ucRumbleLeft;               /* 3 */
+    uint8_t ucHeadphoneVolume;          /* 4 */
+    uint8_t ucSpeakerVolume;            /* 5 */
+    uint8_t ucMicrophoneVolume;         /* 6 */
+    uint8_t ucAudioEnableBits;          /* 7 */
+    uint8_t ucMicLightMode;             /* 8 */
+    uint8_t ucAudioMuteBits;            /* 9 */
+    uint8_t rgucRightTriggerEffect[11]; /* 10 */
+    uint8_t rgucLeftTriggerEffect[11];  /* 21 */
+    uint8_t rgucUnknown1[6];            /* 32 */
+    uint8_t ucEnableBits3;              /* 38 */
+    uint8_t rgucUnknown2[2];            /* 39 */
+    uint8_t ucLedAnim;                  /* 41 */
+    uint8_t ucLedBrightness;            /* 42 */
+    uint8_t ucPadLights;                /* 43 */
+    uint8_t ucLedRed;                   /* 44 */
+    uint8_t ucLedGreen;                 /* 45 */
+    uint8_t ucLedBlue;                  /* 46 */
+};
+#pragma pack(pop)
+static_assert(sizeof(DS5EffectsPacket) == 47, "DS5EffectsPacket must be 47 bytes");
+
 /* Persistent user settings (loaded/saved by overlay_ui.mm recompetta.ini) */
 int  g_rumble_pct          = 70;  /* 0..100 (DualSense VCA feels strong at 100%) */
 int  g_lightbar_mode       = BAYO_LIGHTBAR_DYNAMIC;
@@ -40,6 +134,17 @@ uint16_t           g_last_rumble_lo      = 0;
 uint16_t           g_last_rumble_hi      = 0;
 uint64_t           g_last_rumble_sent_ms = 0;
 
+/* Lightbar deduplication & animation state */
+bool               g_led_has_sent        = false;
+uint8_t            g_last_led_r          = 0;
+uint8_t            g_last_led_g          = 0;
+uint8_t            g_last_led_b          = 0;
+uint64_t           g_last_led_sent_ms    = 0;
+bool               g_led_force_sync      = true;
+bool               g_prev_witch_time     = false;
+uint64_t           g_wt_flash_until_ms   = 0;
+uint64_t           g_last_tick_ms        = 0;
+
 static uint64_t now_ms() {
     static mach_timebase_info_data_t tb = {0, 0};
     if (!tb.denom) mach_timebase_info(&tb);
@@ -48,6 +153,217 @@ static uint64_t now_ms() {
 
 static int clamp_int(int v, int lo, int hi) {
     return (v < lo) ? lo : ((v > hi) ? hi : v);
+}
+
+static uint8_t clamp_u8(float v) {
+    int i = (int)lroundf(v);
+    if (i < 0) return 0;
+    if (i > 255) return 255;
+    return (uint8_t)i;
+}
+
+static void lerp_rgb(float t, float r0, float g0, float b0,
+                     float r1, float g1, float b1,
+                     float *or_, float *og_, float *ob_) {
+    if (t < 0.0f) t = 0.0f;
+    if (t > 1.0f) t = 1.0f;
+    *or_ = r0 + (r1 - r0) * t;
+    *og_ = g0 + (g1 - g0) * t;
+    *ob_ = b0 + (b1 - b0) * t;
+}
+
+static GameStateSnap read_game_state() {
+    GameStateSnap s = {};
+    if (!xrc_mem) return s;
+
+    u32 pl     = M32(kAddrPlayer);
+    u32 scene  = M32(kAddrSceneState);
+    u32 sta    = M32(kAddrStateFlags);
+    u32 sta2   = M32(kAddrStateFlags2);
+    u32 fpause = M32(kAddrFocusPause);
+
+    s.paused       = ((sta & (kStaPause | kStaItemSelect)) != 0) ||
+                     ((sta2 & kSta2ShopPause) != 0) ||
+                     (fpause != 0) ||
+                     bayo_overlay_is_open();
+    s.cutscene     = ((sta & (kStaEvent | kStaScenario | kStaSoftEvent)) != 0) ||
+                     ((sta2 & kSta2MovieOnly) != 0);
+    s.death_screen = ((sta & (kStaDieDemo | kStaContinueStart | kStaContinue)) != 0);
+    s.menu_or_load = (scene != kScenePlayed) || (pl == 0) ||
+                     ((sta & (kStaIdOnly | kStaSuspend | kStaGameLoad | kStaRoomReading)) != 0);
+
+    bool pl_valid = (pl >= BAYO_HEAP_BASE) &&
+                    (pl < (BAYO_STACK_BASE - kPlMinStructSpan)) &&
+                    ((pl & 3u) == 0);
+    s.in_gameplay = pl_valid && (scene == kScenePlayed) &&
+                    !s.menu_or_load && !s.cutscene && !s.death_screen;
+
+    if (pl_valid) {
+        int32_t hp     = (int32_t)M32(pl + kPlHp);
+        int32_t hp_max = (int32_t)M32(pl + kPlHpMax);
+        if (hp_max > 0 && hp_max <= 30000 && hp >= 0 && hp <= hp_max * 2) {
+            s.hp_valid = true;
+            s.hp = hp;
+            s.hp_max = hp_max;
+        }
+        float wt = MF32(pl + kPlWitchTimeDur);
+        float wt_max = MF32(pl + kPlWitchTimeMax);
+        if (isfinite(wt) && wt > 0.0f && wt < 36000.0f) {
+            s.witch_time = wt;
+            s.witch_time_max = (isfinite(wt_max) && wt_max > 1.0f && wt_max < 36000.0f) ? wt_max : 180.0f;
+        }
+        float bw = MF32(pl + kPlBatWithinFrames);
+        if (isfinite(bw) && bw > 0.0f && bw < 600.0f) {
+            s.bat_within = bw;
+        }
+        int32_t dc = (int32_t)M32(pl + kPlDodgeCount);
+        if (dc >= 0 && dc <= 16) s.dodge_count = dc;
+
+        s.rapid_type = (int32_t)M32(pl + kPlRapidType);
+        s.move_id    = (int32_t)M32(pl + kPlMoveId);
+        s.move_part  = (int32_t)M32(pl + kPlMovePart);
+        s.limb_shooting = (M8(pl + kPlLimbRHandShoot) != 0) ||
+                          (M8(pl + kPlLimbLHandShoot) != 0) ||
+                          (M8(pl + kPlLimbRLegShoot)  != 0) ||
+                          (M8(pl + kPlLimbLLegShoot)  != 0);
+
+        int32_t enemies = (int32_t)M32(pl + kPlEnemyCount);
+        u32 locked = M32(kAddrEnemyLockedOn);
+        s.in_combat = (enemies > 0 && enemies < 256) || (locked != 0);
+
+        float mag = MF32(kAddrPlayerMagic);
+        if (isfinite(mag) && mag >= 0.0f && mag <= 10000.0f) {
+            s.magic = mag;
+        }
+    }
+    return s;
+}
+
+static void fixed_preset_rgb(int preset, float *r, float *g, float *b) {
+    switch (preset) {
+        case BAYO_COLOR_SCARBOROUGH_RED: *r = 235.0f; *g =  22.0f; *b =  32.0f; break;
+        case BAYO_COLOR_WITCH_GOLD:      *r = 235.0f; *g = 175.0f; *b =  36.0f; break;
+        case BAYO_COLOR_MOONLIGHT_BLUE:  *r =  36.0f; *g = 128.0f; *b = 255.0f; break;
+        case BAYO_COLOR_EMERALD:         *r =  30.0f; *g = 225.0f; *b = 110.0f; break;
+        case BAYO_COLOR_WHITE:           *r = 230.0f; *g = 232.0f; *b = 245.0f; break;
+        case BAYO_COLOR_UMBRAN_PURPLE:
+        default:                         *r = 148.0f; *g =  36.0f; *b = 240.0f; break;
+    }
+}
+
+static void update_lightbar(SDL_Gamepad *gp, const GameStateSnap &gs,
+                            bool wt_active, bool wt_just_started, uint64_t t_ms) {
+    if (!gp || !g_diag.cap_rgb_led) return;
+
+    /* OFF mode: extinguish once if we previously wrote to the LED, then stay silent. */
+    if (g_lightbar_mode == BAYO_LIGHTBAR_OFF) {
+        if (g_led_has_sent && (g_last_led_r != 0 || g_last_led_g != 0 || g_last_led_b != 0 || g_led_force_sync)) {
+            SDL_SetGamepadLED(gp, 0, 0, 0);
+            g_last_led_r = g_last_led_g = g_last_led_b = 0;
+            g_last_led_sent_ms = t_ms;
+            g_led_force_sync = false;
+        }
+        return;
+    }
+
+    bool urgent_edge = wt_just_started;
+
+    float r = 74.0f, g = 28.0f, b = 130.0f;
+    bool animated = false;
+
+    if (!g_window_focused) {
+        r = 10.0f; g = 8.0f; b = 18.0f;
+    } else if (g_lightbar_mode == BAYO_LIGHTBAR_FIXED) {
+        fixed_preset_rgb(g_lightbar_color, &r, &g, &b);
+        if (gs.cutscene) {
+            r *= 0.25f; g *= 0.25f; b *= 0.25f;
+        } else if (gs.paused) {
+            r *= 0.55f; g *= 0.55f; b *= 0.55f;
+        }
+    } else if (gs.paused) {
+        /* Warm antique gold while paused or inside the F1 settings overlay */
+        r = 115.0f; g = 84.0f; b = 26.0f;
+    } else if (gs.cutscene) {
+        /* Very dim violet during cutscenes so the bar doesn't distract */
+        r = 22.0f; g = 10.0f; b = 38.0f;
+    } else if (gs.death_screen) {
+        /* Slow crimson pulse on death / continue screen */
+        animated = true;
+        float wave = 0.5f + 0.5f * sinf((float)t_ms * 0.005f);
+        lerp_rgb(wave, 40.0f, 0.0f, 0.0f, 210.0f, 12.0f, 16.0f, &r, &g, &b);
+    } else if (gs.menu_or_load || !gs.in_gameplay) {
+        /* Calm Umbran purple in menus, title screen, and loading */
+        r = 96.0f; g = 34.0f; b = 165.0f;
+    } else if (wt_active) {
+        /* Witch Time: bright lavender-white flash decaying into deep Umbran violet */
+        animated = true;
+        if (t_ms < g_wt_flash_until_ms) {
+            float k = (float)(g_wt_flash_until_ms - t_ms) / 220.0f;
+            lerp_rgb(k, 145.0f, 32.0f, 255.0f, 245.0f, 215.0f, 255.0f, &r, &g, &b);
+        } else {
+            float frac = gs.witch_time / (gs.witch_time_max > 1.0f ? gs.witch_time_max : 180.0f);
+            if (frac > 1.0f) frac = 1.0f;
+            lerp_rgb(frac, 75.0f, 16.0f, 180.0f, 150.0f, 36.0f, 255.0f, &r, &g, &b);
+        }
+    } else if (gs.hp_valid && gs.hp > 0 && (gs.hp * 4 < gs.hp_max)) {
+        /* Low health (< 25%): pulsing crimson warning */
+        animated = true;
+        float wave = 0.5f + 0.5f * sinf((float)t_ms * 0.013f);
+        lerp_rgb(wave, 45.0f, 0.0f, 0.0f, 255.0f, 12.0f, 12.0f, &r, &g, &b);
+    } else if (g_lightbar_mode == BAYO_LIGHTBAR_HEALTH) {
+        /* Pure health gradient: green (100%) -> gold (50%) -> crimson (25%) */
+        float hp_frac = gs.hp_valid ? ((float)gs.hp / (float)gs.hp_max) : 1.0f;
+        if (hp_frac >= 0.5f) {
+            float k = (hp_frac - 0.5f) / 0.5f;
+            lerp_rgb(k, 240.0f, 175.0f, 22.0f, 32.0f, 225.0f, 110.0f, &r, &g, &b);
+        } else {
+            float k = (hp_frac - 0.25f) / 0.25f;
+            lerp_rgb(k, 255.0f, 24.0f, 18.0f, 240.0f, 175.0f, 22.0f, &r, &g, &b);
+        }
+    } else if (gs.rapid_type != 0) {
+        /* Torture Attack / Climax mash QTE: high-energy magenta pulse */
+        animated = true;
+        float wave = 0.5f + 0.5f * sinf((float)t_ms * 0.022f);
+        lerp_rgb(wave, 130.0f, 14.0f, 110.0f, 255.0f, 32.0f, 200.0f, &r, &g, &b);
+    } else if (gs.in_combat) {
+        /* Active combat: vibrant Umbran magenta-purple (tints warm amber as HP drops) */
+        float hp_frac = gs.hp_valid ? ((float)gs.hp / (float)gs.hp_max) : 1.0f;
+        if (hp_frac < 0.55f) {
+            float k = (0.55f - hp_frac) / 0.30f;
+            lerp_rgb(k, 185.0f, 36.0f, 195.0f, 240.0f, 95.0f, 22.0f, &r, &g, &b);
+        } else if (gs.magic >= 800.0f) {
+            /* Torture Attack orb ready: slightly richer royal magenta-gold shimmer */
+            r = 210.0f; g = 46.0f; b = 185.0f;
+        } else {
+            r = 175.0f; g = 34.0f; b = 195.0f;
+        }
+    } else {
+        /* Exploration / idle gameplay */
+        r = 74.0f; g = 28.0f; b = 130.0f;
+    }
+
+    float bright = (float)g_lightbar_brightness / 100.0f;
+    uint8_t qr = clamp_u8(r * bright);
+    uint8_t qg = clamp_u8(g * bright);
+    uint8_t qb = clamp_u8(b * bright);
+
+    bool changed = !g_led_has_sent || g_led_force_sync ||
+                   (qr != g_last_led_r || qg != g_last_led_g || qb != g_last_led_b);
+    uint64_t elapsed = t_ms - g_last_led_sent_ms;
+
+    /* Throttle continuous animation updates to ~30 Hz; send discrete edges immediately;
+     * allow a slow 3s heartbeat to keep Bluetooth LED state synchronized. */
+    if (!changed && elapsed < 3000ull) return;
+    if (changed && animated && !urgent_edge && !g_led_force_sync && elapsed < 33ull) return;
+
+    if (SDL_SetGamepadLED(gp, qr, qg, qb)) {
+        g_led_has_sent = true;
+        g_last_led_r = qr;
+        g_last_led_g = qg;
+        g_last_led_b = qb;
+        g_last_led_sent_ms = t_ms;
+        g_led_force_sync = false;
+    }
 }
 
 static const char *conn_state_str(SDL_JoystickConnectionState cs) {
@@ -95,11 +411,21 @@ static void reset_controller_neutral(SDL_Gamepad *gp, bool restoring_exit) {
         SDL_RumbleGamepadTriggers(gp, 0, 0, 0);
     }
     /* Restore neutral lightbar color if requested and supported. */
-    if (g_diag.cap_rgb_led && (!restoring_exit || g_restore_on_exit)) {
-        /* Standard PlayStation P1 blue on exit/disconnect; dim off on focus loss. */
-        if (restoring_exit) {
+    if (g_diag.cap_rgb_led && restoring_exit && g_restore_on_exit && g_led_has_sent) {
+        bool restored = false;
+        if (g_diag.is_dualsense) {
+            /* Ask DualSense firmware to reset LED to PlayStation default blue. */
+            DS5EffectsPacket pkt = {};
+            pkt.ucEnableBits2 = 0x08u; /* LED reset */
+            restored = SDL_SendGamepadEffect(gp, &pkt, (int)sizeof(pkt));
+        }
+        if (!restored) {
             SDL_SetGamepadLED(gp, 0x00, 0x00, 0x40);
         }
+        g_led_has_sent = false;
+        g_led_force_sync = true;
+    } else if (g_diag.cap_rgb_led && !restoring_exit) {
+        g_led_force_sync = true;
     }
 }
 
@@ -128,6 +454,11 @@ extern "C" void bayo_ds_on_connect(SDL_Gamepad *gp) {
     g_last_rumble_lo = 0;
     g_last_rumble_hi = 0;
     g_last_rumble_sent_ms = 0;
+    g_led_has_sent = false;
+    g_led_force_sync = true;
+    g_prev_witch_time = false;
+    g_wt_flash_until_ms = 0;
+    g_last_tick_ms = 0;
     memset(&g_diag, 0, sizeof(g_diag));
     g_diag.connected = true;
     g_diag.battery_percent = -1;
@@ -197,10 +528,30 @@ extern "C" void bayo_ds_tick(SDL_Gamepad *gp) {
     if (gp != g_active_gp) {
         bayo_ds_on_connect(gp);
     }
+    uint64_t t = now_ms();
     /* Power info is only refreshed on demand when the overlay is visible. */
     if (bayo_overlay_is_open()) {
         refresh_power_locked(gp, false);
     }
+    /* Zero HID output traffic when the attached pad has no RGB LED / trigger caps. */
+    if (!g_diag.cap_rgb_led && !g_diag.cap_adaptive_triggers && !g_diag.cap_trigger_rumble) {
+        return;
+    }
+    /* Sample game state at most ~60 Hz (even when HRR runs at 120-240 Hz). */
+    if (!g_led_force_sync && (t - g_last_tick_ms) < 16ull) {
+        return;
+    }
+    g_last_tick_ms = t;
+
+    GameStateSnap gs = read_game_state();
+    bool wt_active = gs.in_gameplay && !gs.paused && (gs.witch_time > 0.0f);
+    bool wt_just_started = wt_active && !g_prev_witch_time;
+    if (wt_just_started) {
+        g_wt_flash_until_ms = t + 220ull;
+    }
+    g_prev_witch_time = wt_active;
+
+    update_lightbar(gp, gs, wt_active, wt_just_started, t);
 }
 
 extern "C" void bayo_ds_shutdown(void) {
@@ -279,16 +630,19 @@ extern "C" void bayo_ds_set_rumble_pct(int pct) {
 extern "C" int  bayo_ds_get_lightbar_mode(void) { return g_lightbar_mode; }
 extern "C" void bayo_ds_set_lightbar_mode(int mode) {
     g_lightbar_mode = clamp_int(mode, 0, BAYO_LIGHTBAR_MODE_COUNT - 1);
+    g_led_force_sync = true;
 }
 
 extern "C" int  bayo_ds_get_lightbar_color(void) { return g_lightbar_color; }
 extern "C" void bayo_ds_set_lightbar_color(int preset) {
     g_lightbar_color = clamp_int(preset, 0, BAYO_COLOR_COUNT - 1);
+    g_led_force_sync = true;
 }
 
 extern "C" int  bayo_ds_get_lightbar_brightness(void) { return g_lightbar_brightness; }
 extern "C" void bayo_ds_set_lightbar_brightness(int pct) {
     g_lightbar_brightness = clamp_int(pct, 10, 100);
+    g_led_force_sync = true;
 }
 
 extern "C" bool bayo_ds_get_player_led(void) { return g_player_led; }
