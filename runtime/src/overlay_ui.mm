@@ -23,6 +23,7 @@
 #include "bayo_rt.h"
 #include "bayo_hrr.h"
 #include "bayo_overlay.h"
+#include "bayo_dualsense.h"
 
 /* External runtime accessors from input_sdl3.mm & win32_user.mm */
 extern SDL_Window *g_sdl_window;
@@ -46,16 +47,33 @@ extern "C" void    bayo_set_hit_kill(int enabled);
 namespace {
 
 constexpr int kCardW = 1120;
-constexpr int kCardH = 820;
+constexpr int kCardH = 860;
 
-enum RowId {
+enum OverlayTab {
+    TAB_GENERAL = 0,
+    TAB_CONTROLLER = 1,
+    TAB_COUNT
+};
+
+enum GeneralRowId {
     ROW_FPS = 0,
     ROW_ICONS,
     ROW_DISPLAY,
     ROW_GOD,
     ROW_OHK,
     ROW_CLOSE,
-    ROW_COUNT
+    GENERAL_ROW_COUNT
+};
+
+enum CtrlRowId {
+    CROW_RUMBLE = 0,
+    CROW_LIGHTBAR_MODE,
+    CROW_LIGHTBAR_COLOR,
+    CROW_LIGHTBAR_BRIGHT,
+    CROW_TRIGGERS,
+    CROW_PLAYER_LED,
+    CROW_RESTORE_EXIT,
+    CTRL_ROW_COUNT
 };
 
 /* Available Frame Rate presets (0 = Auto native display Hz, 60 = Stock 60 FPS) */
@@ -64,6 +82,7 @@ static constexpr int kFpsPresetCount = (int)(sizeof(kFpsPresets) / sizeof(kFpsPr
 
 bool     g_open = false;
 bool     g_dirty = true;
+int      g_tab = TAB_GENERAL;
 int      g_sel = 0;
 int      g_fps_preset_idx = 0; /* 0 -> Auto (Display Hz) */
 double   g_live_fps = 0.0;
@@ -87,6 +106,20 @@ uint64_t g_stick_y_next_ms = 0;
 uint64_t g_stick_x_next_ms = 0;
 bool     g_prev_up = false, g_prev_down = false, g_prev_left = false, g_prev_right = false;
 bool     g_prev_south = false, g_prev_east = false;
+bool     g_prev_l1 = false, g_prev_r1 = false;
+
+static int current_row_count() {
+    return (g_tab == TAB_GENERAL) ? (int)GENERAL_ROW_COUNT : (int)CTRL_ROW_COUNT;
+}
+
+static void switch_tab(int tab) {
+    int nxt = (tab % TAB_COUNT + TAB_COUNT) % TAB_COUNT;
+    if (nxt != g_tab) {
+        g_tab = nxt;
+        g_sel = 0;
+        g_dirty = true;
+    }
+}
 
 static uint64_t now_ms() {
     static mach_timebase_info_data_t tb = {0, 0};
@@ -130,6 +163,70 @@ static void apply_fps_preset(int idx) {
 }
 
 static void row_adjust(int row, int dir) {
+    if (g_tab == TAB_CONTROLLER) {
+        switch (row) {
+            case CROW_RUMBLE: {
+                int cur = bayo_ds_get_rumble_pct();
+                int nxt = cur + dir * 10;
+                if (nxt < 0) nxt = 100;
+                if (nxt > 100) nxt = 0;
+                bayo_ds_set_rumble_pct(nxt);
+                bayo_config_save();
+                g_dirty = true;
+                break;
+            }
+            case CROW_LIGHTBAR_MODE: {
+                int cur = bayo_ds_get_lightbar_mode();
+                int nxt = (cur + dir + BAYO_LIGHTBAR_MODE_COUNT) % BAYO_LIGHTBAR_MODE_COUNT;
+                bayo_ds_set_lightbar_mode(nxt);
+                bayo_config_save();
+                g_dirty = true;
+                break;
+            }
+            case CROW_LIGHTBAR_COLOR: {
+                int cur = bayo_ds_get_lightbar_color();
+                int nxt = (cur + dir + BAYO_COLOR_COUNT) % BAYO_COLOR_COUNT;
+                bayo_ds_set_lightbar_color(nxt);
+                if (bayo_ds_get_lightbar_mode() != BAYO_LIGHTBAR_FIXED) {
+                    bayo_ds_set_lightbar_mode(BAYO_LIGHTBAR_FIXED);
+                }
+                bayo_config_save();
+                g_dirty = true;
+                break;
+            }
+            case CROW_LIGHTBAR_BRIGHT: {
+                int cur = bayo_ds_get_lightbar_brightness();
+                int nxt = cur + dir * 10;
+                if (nxt < 10) nxt = 100;
+                if (nxt > 100) nxt = 10;
+                bayo_ds_set_lightbar_brightness(nxt);
+                bayo_config_save();
+                g_dirty = true;
+                break;
+            }
+            case CROW_TRIGGERS: {
+                int cur = bayo_ds_get_trigger_strength();
+                int nxt = (cur + dir + BAYO_TRIGGERS_COUNT) % BAYO_TRIGGERS_COUNT;
+                bayo_ds_set_trigger_strength(nxt);
+                bayo_config_save();
+                g_dirty = true;
+                break;
+            }
+            case CROW_PLAYER_LED:
+                bayo_ds_set_player_led(!bayo_ds_get_player_led());
+                bayo_config_save();
+                g_dirty = true;
+                break;
+            case CROW_RESTORE_EXIT:
+                bayo_ds_set_restore_on_exit(!bayo_ds_get_restore_on_exit());
+                bayo_config_save();
+                g_dirty = true;
+                break;
+            default: break;
+        }
+        return;
+    }
+
     switch (row) {
         case ROW_FPS:
             apply_fps_preset(g_fps_preset_idx + dir);
@@ -240,11 +337,13 @@ static void redraw_card_texture(id<MTLDevice> dev) {
     cg_stroke_rounded_rect(ctx, CGRectMake(18, 18, kCardW - 36, kCardH - 36), 20, 1.0, 0.85, 0.70, 0.36, 0.25);
 
     NSFont *titleFont  = [NSFont systemFontOfSize:34 weight:NSFontWeightBold];
-    NSFont *subFont    = [NSFont monospacedDigitSystemFontOfSize:20 weight:NSFontWeightMedium];
-    NSFont *labelFont  = [NSFont systemFontOfSize:26 weight:NSFontWeightSemibold];
-    NSFont *valFont    = [NSFont monospacedDigitSystemFontOfSize:24 weight:NSFontWeightSemibold];
+    NSFont *tabFont    = [NSFont systemFontOfSize:21 weight:NSFontWeightSemibold];
+    NSFont *subFont    = [NSFont monospacedDigitSystemFontOfSize:19 weight:NSFontWeightMedium];
+    NSFont *diagFont   = [NSFont monospacedDigitSystemFontOfSize:17 weight:NSFontWeightMedium];
+    NSFont *labelFont  = [NSFont systemFontOfSize:24 weight:NSFontWeightSemibold];
+    NSFont *valFont    = [NSFont monospacedDigitSystemFontOfSize:22 weight:NSFontWeightSemibold];
     NSFont *descFont   = [NSFont systemFontOfSize:19 weight:NSFontWeightRegular];
-    NSFont *footerFont = [NSFont systemFontOfSize:18 weight:NSFontWeightMedium];
+    NSFont *footerFont = [NSFont systemFontOfSize:17 weight:NSFontWeightMedium];
 
     NSColor *goldCol   = [NSColor colorWithRed:0.93 green:0.79 blue:0.46 alpha:1.0];
     NSColor *textCol   = [NSColor colorWithRed:0.95 green:0.94 blue:0.97 alpha:1.0];
@@ -252,109 +351,262 @@ static void redraw_card_texture(id<MTLDevice> dev) {
     NSColor *onCol     = [NSColor colorWithRed:0.42 green:0.92 blue:0.65 alpha:1.0];
     NSColor *offCol    = [NSColor colorWithRed:0.75 green:0.73 blue:0.80 alpha:1.0];
 
-    /* Header */
-    draw_text_ns(@"RECOMPETTA SETTINGS", CGRectMake(52, 34, 620, 44), titleFont, goldCol, NSTextAlignmentLeft);
+    /* Header + Tab pills */
+    draw_text_ns(@"RECOMPETTA SETTINGS", CGRectMake(52, 34, 520, 44), titleFont, goldCol, NSTextAlignmentLeft);
+
+    CGRect tabRects[TAB_COUNT] = {
+        CGRectMake(676, 32, 186, 44),
+        CGRectMake(876, 32, 196, 44),
+    };
+    NSString *tabNames[TAB_COUNT] = { @"General", @"Controller" };
+    for (int t = 0; t < TAB_COUNT; t++) {
+        bool active = (t == g_tab);
+        if (active) {
+            cg_fill_rounded_rect(ctx, tabRects[t], 12, 0.28, 0.19, 0.40, 0.90);
+            cg_stroke_rounded_rect(ctx, tabRects[t], 12, 2.0, 0.93, 0.79, 0.46, 0.95);
+        } else {
+            cg_fill_rounded_rect(ctx, tabRects[t], 12, 0.10, 0.08, 0.16, 0.70);
+            cg_stroke_rounded_rect(ctx, tabRects[t], 12, 1.0, 1.0, 1.0, 1.0, 0.14);
+        }
+        draw_text_ns(tabNames[t],
+                     CGRectMake(tabRects[t].origin.x, tabRects[t].origin.y + 9, tabRects[t].size.width, 28),
+                     tabFont, active ? goldCol : mutedCol, NSTextAlignmentCenter);
+    }
 
     const char *hrr_state = bayo_hrr_is_native() ? "Native HRR" : (bayo_hrr_is_enabled() ? "HRR Paced" : "Stock 60 Hz");
-    NSString *statusStr = [NSString stringWithFormat:@"%.1f FPS  ·  %s  ·  %dx%d@%dHz",
+    BayoControllerDiag diag = {};
+    bayo_ds_get_diagnostics(&diag, true);
+    NSString *padSummary = @"No Pad";
+    if (diag.connected) {
+        const char *conn_s = (diag.connection_state == SDL_JOYSTICK_CONNECTION_WIRED) ? "USB"
+                           : ((diag.connection_state == SDL_JOYSTICK_CONNECTION_WIRELESS) ? "BT" : "Pad");
+        if (diag.power_state == SDL_POWERSTATE_CHARGING && diag.battery_percent >= 0) {
+            padSummary = [NSString stringWithFormat:@"%s · Chg %d%%", conn_s, diag.battery_percent];
+        } else if (diag.power_state == SDL_POWERSTATE_CHARGED) {
+            padSummary = [NSString stringWithFormat:@"%s · Full", conn_s];
+        } else if (diag.power_state == SDL_POWERSTATE_ON_BATTERY && diag.battery_percent >= 0) {
+            padSummary = [NSString stringWithFormat:@"%s · %d%%", conn_s, diag.battery_percent];
+        } else {
+            padSummary = [NSString stringWithUTF8String:conn_s];
+        }
+    }
+    NSString *statusStr = [NSString stringWithFormat:@"%.1f FPS  ·  %s  ·  %dx%d@%dHz  ·  %@",
                            g_live_fps > 0.5 ? g_live_fps : (double)bayo_hrr_target_fps(),
-                           hrr_state, g_win_width, g_win_height, g_display_hz];
-    draw_text_ns(statusStr, CGRectMake(52, 86, kCardW - 104, 30), subFont, mutedCol, NSTextAlignmentLeft);
+                           hrr_state, g_win_width, g_win_height, g_display_hz, padSummary];
+    draw_text_ns(statusStr, CGRectMake(52, 88, kCardW - 104, 28), subFont, mutedCol, NSTextAlignmentLeft);
 
     /* Divider line */
     CGContextSetRGBFillColor(ctx, 0.85, 0.70, 0.36, 0.32);
-    CGContextFillRect(ctx, CGRectMake(48, 134, kCardW - 96, 1.5));
-
-    /* Build row labels & current values */
-    int dhz = g_display_hz > 0 ? g_display_hz : 60;
-    NSString *fpsVal = nil;
-    int fpv = kFpsPresets[g_fps_preset_idx];
-    if (fpv == 0)       fpsVal = [NSString stringWithFormat:@"Auto (%d Hz)", dhz];
-    else if (fpv == 60) fpsVal = @"60 FPS (Stock)";
-    else                fpsVal = [NSString stringWithFormat:@"%d FPS", fpv];
+    CGContextFillRect(ctx, CGRectMake(48, 132, kCardW - 96, 1.5));
 
     int ic_ovr = bayo_get_icon_style_override();
     int ic_det = bayo_get_detected_icon_style();
-    NSString *iconVal = nil;
-    if (ic_ovr == 0)      iconVal = [NSString stringWithFormat:@"Auto (%s)", ic_det == 2 ? "PS5" : "Xbox"];
-    else if (ic_ovr == 2) iconVal = @"PS5 DualSense";
-    else                  iconVal = @"Xbox";
+    NSString *descStr = @"";
 
-    NSString *dispVal = g_is_fullscreen ? @"Fullscreen" : @"Windowed";
-    NSString *godVal  = bayo_god_mode() ? @"ON" : @"OFF";
-    NSString *ohkVal  = bayo_hit_kill() ? @"ON" : @"OFF";
+    if (g_tab == TAB_GENERAL) {
+        int dhz = g_display_hz > 0 ? g_display_hz : 60;
+        NSString *fpsVal = nil;
+        int fpv = kFpsPresets[g_fps_preset_idx];
+        if (fpv == 0)       fpsVal = [NSString stringWithFormat:@"Auto (%d Hz)", dhz];
+        else if (fpv == 60) fpsVal = @"60 FPS (Stock)";
+        else                fpsVal = [NSString stringWithFormat:@"%d FPS", fpv];
 
-    NSString *labels[ROW_COUNT] = {
-        @"Frame Rate Limit",
-        @"Controller Icons",
-        @"Display Mode",
-        @"God Mode",
-        @"One-Hit Kill",
-        @"Resume Game",
-    };
-    NSString *values[ROW_COUNT] = {
-        fpsVal, iconVal, dispVal, godVal, ohkVal, nil
-    };
-    bool is_on[ROW_COUNT] = {
-        fpv != 60, ic_ovr == 2 || (ic_ovr == 0 && ic_det == 2), g_is_fullscreen,
-        bayo_god_mode() != 0, bayo_hit_kill() != 0, false
-    };
+        NSString *iconVal = nil;
+        if (ic_ovr == 0)      iconVal = [NSString stringWithFormat:@"Auto (%s)", ic_det == 2 ? "PS5" : "Xbox"];
+        else if (ic_ovr == 2) iconVal = @"PS5 DualSense";
+        else                  iconVal = @"Xbox";
 
-    const CGFloat rowStartY = 158;
-    const CGFloat rowH = 74;
-    const CGFloat rowGap = 12;
+        NSString *dispVal = g_is_fullscreen ? @"Fullscreen" : @"Windowed";
+        NSString *godVal  = bayo_god_mode() ? @"ON" : @"OFF";
+        NSString *ohkVal  = bayo_hit_kill() ? @"ON" : @"OFF";
 
-    for (int r = 0; r < ROW_COUNT; r++) {
-        CGFloat y = rowStartY + r * (rowH + rowGap);
-        CGRect rr = CGRectMake(48, y, kCardW - 96, rowH);
-        bool sel = (r == g_sel);
-        if (sel) {
-            cg_fill_rounded_rect(ctx, rr, 14, 0.25, 0.17, 0.36, 0.78);
-            cg_stroke_rounded_rect(ctx, rr, 14, 2.0, 0.93, 0.79, 0.46, 0.95);
-            /* Left gold selection bar */
-            cg_fill_rounded_rect(ctx, CGRectMake(54, y + 12, 6, rowH - 24), 3, 0.95, 0.80, 0.44, 1.0);
-        } else {
-            cg_fill_rounded_rect(ctx, rr, 14, 0.10, 0.09, 0.16, 0.65);
-            cg_stroke_rounded_rect(ctx, rr, 14, 1.0, 1.0, 1.0, 1.0, 0.08);
+        NSString *labels[GENERAL_ROW_COUNT] = {
+            @"Frame Rate Limit",
+            @"Controller Icons",
+            @"Display Mode",
+            @"God Mode",
+            @"One-Hit Kill",
+            @"Resume Game",
+        };
+        NSString *values[GENERAL_ROW_COUNT] = {
+            fpsVal, iconVal, dispVal, godVal, ohkVal, nil
+        };
+        bool is_on[GENERAL_ROW_COUNT] = {
+            fpv != 60, ic_ovr == 2 || (ic_ovr == 0 && ic_det == 2), g_is_fullscreen,
+            bayo_god_mode() != 0, bayo_hit_kill() != 0, false
+        };
+
+        const CGFloat rowStartY = 154;
+        const CGFloat rowH = 74;
+        const CGFloat rowGap = 12;
+
+        for (int r = 0; r < GENERAL_ROW_COUNT; r++) {
+            CGFloat y = rowStartY + r * (rowH + rowGap);
+            CGRect rr = CGRectMake(48, y, kCardW - 96, rowH);
+            bool sel = (r == g_sel);
+            if (sel) {
+                cg_fill_rounded_rect(ctx, rr, 14, 0.25, 0.17, 0.36, 0.78);
+                cg_stroke_rounded_rect(ctx, rr, 14, 2.0, 0.93, 0.79, 0.46, 0.95);
+                cg_fill_rounded_rect(ctx, CGRectMake(54, y + 12, 6, rowH - 24), 3, 0.95, 0.80, 0.44, 1.0);
+            } else {
+                cg_fill_rounded_rect(ctx, rr, 14, 0.10, 0.09, 0.16, 0.65);
+                cg_stroke_rounded_rect(ctx, rr, 14, 1.0, 1.0, 1.0, 1.0, 0.08);
+            }
+
+            if (r == ROW_CLOSE) {
+                draw_text_ns(labels[r], CGRectMake(rr.origin.x, y + 20, rr.size.width, 34),
+                             labelFont, sel ? goldCol : textCol, NSTextAlignmentCenter);
+            } else {
+                draw_text_ns(labels[r], CGRectMake(78, y + 20, 480, 34),
+                             labelFont, sel ? goldCol : textCol, NSTextAlignmentLeft);
+
+                CGRect pill = CGRectMake(kCardW - 404, y + 13, 336, 48);
+                cg_fill_rounded_rect(ctx, pill, 10, sel ? 0.14 : 0.07, sel ? 0.10 : 0.06, sel ? 0.22 : 0.12, 0.92);
+                cg_stroke_rounded_rect(ctx, pill, 10, 1.2, 0.85, 0.70, 0.36, sel ? 0.75 : 0.25);
+
+                NSColor *vc = (r == ROW_GOD || r == ROW_OHK) ? (is_on[r] ? onCol : offCol) : (sel ? goldCol : textCol);
+                NSString *valDisplay = [NSString stringWithFormat:@"‹   %@   ›", values[r]];
+                draw_text_ns(valDisplay, CGRectMake(pill.origin.x + 8, y + 21, pill.size.width - 16, 32),
+                             valFont, vc, NSTextAlignmentCenter);
+            }
         }
 
-        if (r == ROW_CLOSE) {
-            draw_text_ns(labels[r], CGRectMake(rr.origin.x, y + 20, rr.size.width, 34),
-                         labelFont, sel ? goldCol : textCol, NSTextAlignmentCenter);
+        NSString *descs[GENERAL_ROW_COUNT] = {
+            @"Runs gameplay natively up to display refresh rate (120 Hz) at 1.0× speed. Cutscenes keep original audio sync.",
+            @"Dynamically swaps in-game HUD & QTE button prompts between PS5 DualSense and Xbox icons without modifying game files.",
+            @"Switches between native macOS Fullscreen and centered Windowed mode. Saved automatically.",
+            @"Infinite health for testing and practice. Can also be toggled live with F10.",
+            @"Enemies die in a single hit for fast chapter testing. Can also be toggled live with F6.",
+            @"Close this menu and return to Bayonetta. All changes are saved to recompetta.ini automatically.",
+        };
+        descStr = descs[(g_sel >= 0 && g_sel < GENERAL_ROW_COUNT) ? g_sel : 0];
+    } else {
+        /* Controller Diagnostics Banner */
+        CGRect banner = CGRectMake(48, 146, kCardW - 96, 68);
+        cg_fill_rounded_rect(ctx, banner, 12, 0.12, 0.09, 0.20, 0.82);
+        cg_stroke_rounded_rect(ctx, banner, 12, 1.2, 0.85, 0.70, 0.36, 0.45);
+        if (diag.connected) {
+            const char *conn_s = (diag.connection_state == SDL_JOYSTICK_CONNECTION_WIRED) ? "Wired USB"
+                               : ((diag.connection_state == SDL_JOYSTICK_CONNECTION_WIRELESS) ? "Bluetooth" : "Connected");
+            NSString *battStr = @"Power: N/A";
+            if (diag.power_state == SDL_POWERSTATE_CHARGING) {
+                battStr = (diag.battery_percent >= 0) ? [NSString stringWithFormat:@"Charging (%d%%)", diag.battery_percent] : @"Charging";
+            } else if (diag.power_state == SDL_POWERSTATE_CHARGED) {
+                battStr = @"Battery Full (100%)";
+            } else if (diag.power_state == SDL_POWERSTATE_ON_BATTERY) {
+                battStr = (diag.battery_percent >= 0) ? [NSString stringWithFormat:@"Battery %d%%", diag.battery_percent] : @"On Battery";
+            } else if (diag.power_state == SDL_POWERSTATE_NO_BATTERY) {
+                battStr = @"Bus Powered";
+            }
+            NSString *line1 = [NSString stringWithFormat:@"%s  (%04X:%04X)   ·   %s   ·   %@",
+                               diag.name, diag.vendor_id, diag.product_id, conn_s, battStr];
+            draw_text_ns(line1, CGRectMake(66, 154, kCardW - 132, 24), diagFont, textCol, NSTextAlignmentLeft);
+
+            NSMutableArray<NSString *> *caps = [NSMutableArray array];
+            if (diag.cap_rgb_led)           [caps addObject:@"RGB LED"];
+            if (diag.cap_player_led)        [caps addObject:@"Player LED"];
+            if (diag.cap_adaptive_triggers) [caps addObject:@"Adaptive Triggers"];
+            else if (diag.cap_trigger_rumble) [caps addObject:@"Trigger Rumble"];
+            if (diag.cap_rumble)            [caps addObject:@"Rumble"];
+            if (diag.cap_touchpad)          [caps addObject:@"Touchpad"];
+            if (diag.cap_gyro)              [caps addObject:[NSString stringWithFormat:@"Gyro %.0fHz", diag.gyro_rate_hz]];
+            NSString *capsLine = caps.count > 0
+                ? [NSString stringWithFormat:@"Capabilities: %@", [caps componentsJoinedByString:@"  ·  "]]
+                : @"Capabilities: Standard Gamepad";
+            draw_text_ns(capsLine, CGRectMake(66, 182, kCardW - 132, 24), diagFont, goldCol, NSTextAlignmentLeft);
         } else {
-            draw_text_ns(labels[r], CGRectMake(78, y + 20, 480, 34),
+            draw_text_ns(@"No Gamepad Connected", CGRectMake(66, 155, kCardW - 132, 24), diagFont, textCol, NSTextAlignmentLeft);
+            draw_text_ns(@"Connect a PS5 DualSense, DualSense Edge, DualShock 4, or Xbox controller via USB or Bluetooth.",
+                         CGRectMake(66, 182, kCardW - 132, 24), diagFont, mutedCol, NSTextAlignmentLeft);
+        }
+
+        int rpct = bayo_ds_get_rumble_pct();
+        int lmode = bayo_ds_get_lightbar_mode();
+        int lcol = bayo_ds_get_lightbar_color();
+        int lbright = bayo_ds_get_lightbar_brightness();
+        int tstr = bayo_ds_get_trigger_strength();
+        bool pled = bayo_ds_get_player_led();
+        bool rexit = bayo_ds_get_restore_on_exit();
+
+        NSString *rumbleVal = (rpct == 0) ? @"OFF" : [NSString stringWithFormat:@"%d%%", rpct];
+        NSString *lmodeVal  = [NSString stringWithUTF8String:bayo_ds_lightbar_mode_name(lmode)];
+        NSString *lcolVal   = [NSString stringWithUTF8String:bayo_ds_fixed_color_name(lcol)];
+        NSString *lbriVal   = [NSString stringWithFormat:@"%d%%", lbright];
+        NSString *trigVal   = [NSString stringWithUTF8String:bayo_ds_trigger_strength_name(tstr)];
+        NSString *pledVal   = pled ? @"ON" : @"OFF";
+        NSString *rexitVal  = rexit ? @"ON" : @"OFF";
+
+        NSString *labels[CTRL_ROW_COUNT] = {
+            @"Rumble Strength",
+            @"Lightbar Mode",
+            @"Fixed Lightbar Color",
+            @"Lightbar Brightness",
+            @"Adaptive Triggers",
+            @"Player LEDs",
+            @"Restore LED on Exit",
+        };
+        NSString *values[CTRL_ROW_COUNT] = {
+            rumbleVal, lmodeVal, lcolVal, lbriVal, trigVal, pledVal, rexitVal
+        };
+
+        const CGFloat rowStartY = 226;
+        const CGFloat rowH = 58;
+        const CGFloat rowGap = 8;
+
+        for (int r = 0; r < CTRL_ROW_COUNT; r++) {
+            CGFloat y = rowStartY + r * (rowH + rowGap);
+            CGRect rr = CGRectMake(48, y, kCardW - 96, rowH);
+            bool sel = (r == g_sel);
+            if (sel) {
+                cg_fill_rounded_rect(ctx, rr, 12, 0.25, 0.17, 0.36, 0.78);
+                cg_stroke_rounded_rect(ctx, rr, 12, 2.0, 0.93, 0.79, 0.46, 0.95);
+                cg_fill_rounded_rect(ctx, CGRectMake(54, y + 10, 6, rowH - 20), 3, 0.95, 0.80, 0.44, 1.0);
+            } else {
+                cg_fill_rounded_rect(ctx, rr, 12, 0.10, 0.09, 0.16, 0.65);
+                cg_stroke_rounded_rect(ctx, rr, 12, 1.0, 1.0, 1.0, 1.0, 0.08);
+            }
+
+            draw_text_ns(labels[r], CGRectMake(78, y + 14, 480, 30),
                          labelFont, sel ? goldCol : textCol, NSTextAlignmentLeft);
 
-            /* Value pill on the right */
-            CGRect pill = CGRectMake(kCardW - 404, y + 13, 336, 48);
+            CGRect pill = CGRectMake(kCardW - 404, y + 8, 336, 42);
             cg_fill_rounded_rect(ctx, pill, 10, sel ? 0.14 : 0.07, sel ? 0.10 : 0.06, sel ? 0.22 : 0.12, 0.92);
             cg_stroke_rounded_rect(ctx, pill, 10, 1.2, 0.85, 0.70, 0.36, sel ? 0.75 : 0.25);
 
-            NSColor *vc = (r == ROW_GOD || r == ROW_OHK) ? (is_on[r] ? onCol : offCol) : (sel ? goldCol : textCol);
+            NSColor *vc = sel ? goldCol : textCol;
+            if (r == CROW_PLAYER_LED) vc = pled ? onCol : offCol;
+            else if (r == CROW_RESTORE_EXIT) vc = rexit ? onCol : offCol;
+            else if (r == CROW_RUMBLE && rpct == 0) vc = offCol;
+            else if (r == CROW_LIGHTBAR_MODE && lmode == BAYO_LIGHTBAR_OFF) vc = offCol;
+            else if (r == CROW_TRIGGERS && tstr == BAYO_TRIGGERS_OFF) vc = offCol;
+
             NSString *valDisplay = [NSString stringWithFormat:@"‹   %@   ›", values[r]];
-            draw_text_ns(valDisplay, CGRectMake(pill.origin.x + 8, y + 21, pill.size.width - 16, 32),
+            draw_text_ns(valDisplay, CGRectMake(pill.origin.x + 8, y + 14, pill.size.width - 16, 28),
                          valFont, vc, NSTextAlignmentCenter);
         }
+
+        NSString *descs[CTRL_ROW_COUNT] = {
+            @"Scales XInput rumble motors (applies a smoother curve on DualSense voice-coil actuators). Set OFF to mute vibration.",
+            @"Dynamic tracks Witch Time, low health, combat, cutscenes & pause. Health shows an HP gradient. Off sends zero LED reports.",
+            @"Preset color used when Lightbar Mode is Fixed Color. Adjusting this switches Lightbar Mode to Fixed Color.",
+            @"Master brightness multiplier for the DualSense / DualShock 4 lightbar (10%–100%).",
+            @"DualSense L2/R2 trigger resistance & tactile clicks for Dodge, Bat Within, Witch Time & heavy charge (no-op on unsupported pads).",
+            @"Controls the 5-dot player slot indicator under the DualSense touchpad.",
+            @"Restores the controller lightbar and adaptive triggers to a neutral state when quitting Recompetta.",
+        };
+        descStr = descs[(g_sel >= 0 && g_sel < CTRL_ROW_COUNT) ? g_sel : 0];
     }
 
     /* Contextual description box */
-    NSString *descs[ROW_COUNT] = {
-        @"Runs gameplay natively up to display refresh rate (120 Hz) at 1.0× speed. Cutscenes keep original audio sync.",
-        @"Dynamically swaps in-game HUD & QTE button prompts between PS5 DualSense and Xbox icons without modifying game files.",
-        @"Switches between native macOS Fullscreen and centered Windowed mode. Saved automatically.",
-        @"Infinite health for testing and practice. Can also be toggled live with F10.",
-        @"Enemies die in a single hit for fast chapter testing. Can also be toggled live with F6.",
-        @"Close this menu and return to Bayonetta. All changes are saved to recompetta.ini automatically.",
-    };
-    CGRect descBox = CGRectMake(48, 682, kCardW - 96, 62);
+    CGRect descBox = CGRectMake(48, 704, kCardW - 96, 66);
     cg_fill_rounded_rect(ctx, descBox, 12, 0.08, 0.07, 0.13, 0.80);
-    draw_text_ns(descs[g_sel], CGRectMake(66, 694, kCardW - 132, 44), descFont, mutedCol, NSTextAlignmentLeft);
+    draw_text_ns(descStr, CGRectMake(66, 714, kCardW - 132, 48), descFont, mutedCol, NSTextAlignmentLeft);
 
     /* Footer controls hint */
     NSString *footer = (ic_det == 2 && ic_ovr != 1)
-        ? @"D-Pad / Arrows: Move    ·    ✕ / ◀▶ / Enter: Change    ·    ◯ / Esc: Close    ·    Open: F1, Cmd+, or L1+R1+Options"
-        : @"D-Pad / Arrows: Move    ·    A / ◀▶ / Enter: Change    ·    B / Esc: Close    ·    Open: F1, Cmd+, or LB+RB+Start";
-    draw_text_ns(footer, CGRectMake(48, 764, kCardW - 96, 28), footerFont, goldCol, NSTextAlignmentCenter);
+        ? @"L1/R1 / Tab: Tab   ·   D-Pad: Move   ·   ✕ / ◀▶: Change   ·   ◯ / Esc: Close   ·   F1 / L1+R1+Options"
+        : @"LB/RB / Tab: Tab   ·   D-Pad: Move   ·   A / ◀▶: Change   ·   B / Esc: Close   ·   F1 / LB+RB+Start";
+    draw_text_ns(footer, CGRectMake(48, 792, kCardW - 96, 28), footerFont, goldCol, NSTextAlignmentCenter);
 
     [NSGraphicsContext restoreGraphicsState];
     CGContextRelease(ctx);
@@ -432,6 +684,26 @@ extern "C" void bayo_config_load(void) {
             bayo_set_god_mode(atoi(v) != 0 ? 1 : 0);
         } else if (strcmp(k, "one_hit_kill") == 0) {
             bayo_set_hit_kill(atoi(v) != 0 ? 1 : 0);
+        } else if (strcmp(k, "rumble_strength") == 0) {
+            bayo_ds_set_rumble_pct(atoi(v));
+        } else if (strcmp(k, "lightbar_mode") == 0) {
+            if (strcmp(v, "health") == 0)     bayo_ds_set_lightbar_mode(BAYO_LIGHTBAR_HEALTH);
+            else if (strcmp(v, "fixed") == 0) bayo_ds_set_lightbar_mode(BAYO_LIGHTBAR_FIXED);
+            else if (strcmp(v, "off") == 0)   bayo_ds_set_lightbar_mode(BAYO_LIGHTBAR_OFF);
+            else                              bayo_ds_set_lightbar_mode(BAYO_LIGHTBAR_DYNAMIC);
+        } else if (strcmp(k, "lightbar_color") == 0) {
+            bayo_ds_set_lightbar_color(atoi(v));
+        } else if (strcmp(k, "lightbar_brightness") == 0) {
+            bayo_ds_set_lightbar_brightness(atoi(v));
+        } else if (strcmp(k, "player_led") == 0) {
+            bayo_ds_set_player_led(atoi(v) != 0);
+        } else if (strcmp(k, "restore_led_on_exit") == 0) {
+            bayo_ds_set_restore_on_exit(atoi(v) != 0);
+        } else if (strcmp(k, "adaptive_triggers") == 0) {
+            if (strcmp(v, "off") == 0)         bayo_ds_set_trigger_strength(BAYO_TRIGGERS_OFF);
+            else if (strcmp(v, "light") == 0)  bayo_ds_set_trigger_strength(BAYO_TRIGGERS_LIGHT);
+            else if (strcmp(v, "strong") == 0) bayo_ds_set_trigger_strength(BAYO_TRIGGERS_STRONG);
+            else                               bayo_ds_set_trigger_strength(BAYO_TRIGGERS_MEDIUM);
         }
     }
     fclose(f);
@@ -463,8 +735,23 @@ extern "C" void bayo_config_save(void) {
     fprintf(f, "target_fps=%d\n", kFpsPresets[g_fps_preset_idx]);
     fprintf(f, "controller_icons=%s\n", ic_s);
     fprintf(f, "window_mode=%s\n", g_is_fullscreen ? "fullscreen" : "windowed");
+    int lm = bayo_ds_get_lightbar_mode();
+    const char *lm_s = (lm == BAYO_LIGHTBAR_HEALTH) ? "health"
+                     : ((lm == BAYO_LIGHTBAR_FIXED) ? "fixed"
+                     : ((lm == BAYO_LIGHTBAR_OFF) ? "off" : "dynamic"));
+    int ts = bayo_ds_get_trigger_strength();
+    const char *ts_s = (ts == BAYO_TRIGGERS_OFF) ? "off"
+                     : ((ts == BAYO_TRIGGERS_LIGHT) ? "light"
+                     : ((ts == BAYO_TRIGGERS_STRONG) ? "strong" : "medium"));
     fprintf(f, "god_mode=%d\n", bayo_god_mode());
     fprintf(f, "one_hit_kill=%d\n", bayo_hit_kill());
+    fprintf(f, "rumble_strength=%d\n", bayo_ds_get_rumble_pct());
+    fprintf(f, "lightbar_mode=%s\n", lm_s);
+    fprintf(f, "lightbar_color=%d\n", bayo_ds_get_lightbar_color());
+    fprintf(f, "lightbar_brightness=%d\n", bayo_ds_get_lightbar_brightness());
+    fprintf(f, "player_led=%d\n", bayo_ds_get_player_led() ? 1 : 0);
+    fprintf(f, "restore_led_on_exit=%d\n", bayo_ds_get_restore_on_exit() ? 1 : 0);
+    fprintf(f, "adaptive_triggers=%s\n", ts_s);
     fclose(f);
     rename(tmp, path);
 }
@@ -527,18 +814,28 @@ bool bayo_overlay_handle_sdl_event(const SDL_Event *ev) {
     if (!g_open) return false;
 
     if (ev->type == SDL_EVENT_KEY_DOWN) {
+        int rcnt = current_row_count();
         switch (ev->key.scancode) {
             case SDL_SCANCODE_ESCAPE:
                 bayo_overlay_set_open(false);
                 return true;
+            case SDL_SCANCODE_TAB:
+                switch_tab(g_tab + ((ev->key.mod & SDL_KMOD_SHIFT) ? -1 : +1));
+                return true;
+            case SDL_SCANCODE_Q:
+                switch_tab(g_tab - 1);
+                return true;
+            case SDL_SCANCODE_E:
+                switch_tab(g_tab + 1);
+                return true;
             case SDL_SCANCODE_UP:
             case SDL_SCANCODE_W:
-                g_sel = (g_sel - 1 + ROW_COUNT) % ROW_COUNT;
+                g_sel = (g_sel - 1 + rcnt) % rcnt;
                 g_dirty = true;
                 return true;
             case SDL_SCANCODE_DOWN:
             case SDL_SCANCODE_S:
-                g_sel = (g_sel + 1) % ROW_COUNT;
+                g_sel = (g_sel + 1) % rcnt;
                 g_dirty = true;
                 return true;
             case SDL_SCANCODE_LEFT:
@@ -559,7 +856,7 @@ bool bayo_overlay_handle_sdl_event(const SDL_Event *ev) {
         return true;
     }
 
-    /* Mouse hover & click on overlay rows */
+    /* Mouse hover & click on overlay tabs & rows */
     if (ev->type == SDL_EVENT_MOUSE_MOTION || ev->type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
         float mx = (ev->type == SDL_EVENT_MOUSE_MOTION) ? ev->motion.x : ev->button.x;
         float my = (ev->type == SDL_EVENT_MOUSE_MOTION) ? ev->motion.y : ev->button.y;
@@ -567,10 +864,18 @@ bool bayo_overlay_handle_sdl_event(const SDL_Event *ev) {
             float cx = (mx - g_card_win_x) * ((float)kCardW / g_card_win_w);
             float cy = (my - g_card_win_y) * ((float)kCardH / g_card_win_h);
             bool inside = (cx >= 0 && cx <= kCardW && cy >= 0 && cy <= kCardH);
+            if (inside && ev->type == SDL_EVENT_MOUSE_BUTTON_DOWN && ev->button.button == 1 && cy >= 32.0f && cy <= 76.0f) {
+                if (cx >= 676.0f && cx <= 862.0f) { switch_tab(TAB_GENERAL); return true; }
+                if (cx >= 876.0f && cx <= 1072.0f) { switch_tab(TAB_CONTROLLER); return true; }
+            }
             if (inside && cx >= 48 && cx <= kCardW - 48) {
-                for (int r = 0; r < ROW_COUNT; r++) {
-                    float ry = 158.0f + r * 86.0f;
-                    if (cy >= ry && cy <= ry + 74.0f) {
+                int rcnt = current_row_count();
+                float rowStartY = (g_tab == TAB_GENERAL) ? 154.0f : 226.0f;
+                float rowH      = (g_tab == TAB_GENERAL) ? 74.0f  : 58.0f;
+                float rowStride = (g_tab == TAB_GENERAL) ? 86.0f  : 66.0f;
+                for (int r = 0; r < rcnt; r++) {
+                    float ry = rowStartY + r * rowStride;
+                    if (cy >= ry && cy <= ry + rowH) {
                         if (g_sel != r) { g_sel = r; g_dirty = true; }
                         if (ev->type == SDL_EVENT_MOUSE_BUTTON_DOWN && ev->button.button == 1) {
                             /* Clicking left half of value pill decrements; right half / label increments */
@@ -619,17 +924,24 @@ void bayo_overlay_poll_gamepad(SDL_Gamepad *gp) {
 
     if (g_open) {
         uint64_t t = now_ms();
+        int rcnt = current_row_count();
         int ly = SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_LEFTY);
         int lx = SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_LEFTX);
         int sy = (ly < -16000) ? -1 : ((ly > 16000) ? +1 : 0);
         int sx = (lx < -16000) ? -1 : ((lx > 16000) ? +1 : 0);
 
+        /* L1 / R1 switches tabs (ignore while Start or both shoulders are held for the toggle combo) */
+        if (!st && !(l1 && r1)) {
+            if (l1 && !g_prev_l1) switch_tab(g_tab - 1);
+            if (r1 && !g_prev_r1) switch_tab(g_tab + 1);
+        }
+
         if ((up && !g_prev_up) || (sy == -1 && (g_stick_y_dir != -1 || t >= g_stick_y_next_ms))) {
-            g_sel = (g_sel - 1 + ROW_COUNT) % ROW_COUNT;
+            g_sel = (g_sel - 1 + rcnt) % rcnt;
             g_dirty = true;
             g_stick_y_next_ms = t + (g_stick_y_dir != -1 ? 300 : 140);
         } else if ((down && !g_prev_down) || (sy == +1 && (g_stick_y_dir != +1 || t >= g_stick_y_next_ms))) {
-            g_sel = (g_sel + 1) % ROW_COUNT;
+            g_sel = (g_sel + 1) % rcnt;
             g_dirty = true;
             g_stick_y_next_ms = t + (g_stick_y_dir != +1 ? 300 : 140);
         }
@@ -650,6 +962,7 @@ void bayo_overlay_poll_gamepad(SDL_Gamepad *gp) {
 
     g_prev_up = up; g_prev_down = down; g_prev_left = left; g_prev_right = right;
     g_prev_south = south; g_prev_east = east;
+    g_prev_l1 = l1; g_prev_r1 = r1;
 }
 
 /* ============================================================================

@@ -12,6 +12,7 @@
 #include "bayo_rt.h"
 #include "bayo_hrr.h"
 #include "bayo_overlay.h"
+#include "bayo_dualsense.h"
 
 extern void bayo_set_icon_style_override(int mode);
 extern void bayo_set_start_windowed(bool windowed);
@@ -217,12 +218,14 @@ int main(int argc, char **argv) {
         }
 
         SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+        bayo_ds_set_sdl_hints();
         /* Native macOS fullscreen: the game gets its own Space ("workspace"),
          * with the usual menu-bar/dock behavior, instead of a borderless window. */
         SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "1");
         if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS)) {
             fprintf(stderr, "[bayo] SDL_Init warning: %s\n", SDL_GetError());
         }
+        bayo_ds_init();
 
         char exe_path[1280];
         snprintf(exe_path, sizeof(exe_path), "%s/Bayonetta.exe", g_game_dir);
@@ -236,6 +239,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "============================================================\n");
 
         int rc = bayo_runtime_run(exe_path);
+        bayo_ds_shutdown();
         SDL_Quit();
         return rc;
     }

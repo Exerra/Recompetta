@@ -86,6 +86,7 @@ OBJCXX_SRCS=(
     runtime/src/win32_user.mm
     runtime/src/audio_wasapi.mm
     runtime/src/input_sdl3.mm
+    runtime/src/dualsense_sdl3.mm
     runtime/src/icons_override.mm
     runtime/src/d3d9_metal.mm
     runtime/src/overlay_ui.mm

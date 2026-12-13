@@ -9,6 +9,7 @@
 #include "bayo_rt.h"
 #include "bayo_hrr.h"
 #include "bayo_overlay.h"
+#include "bayo_dualsense.h"
 
 extern void bayo_input_process_sdl_event(const SDL_Event *ev);
 extern void bayo_input_poll_sdl(void);
@@ -39,8 +40,10 @@ void bayo_set_start_windowed(bool windowed) {
 void bayo_probe_native_display(void) {
     if (!SDL_WasInit(SDL_INIT_VIDEO)) {
         SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+        bayo_ds_set_sdl_hints();
         SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "1");
         SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS);
+        bayo_ds_init();
     }
     SDL_DisplayID did = g_sdl_window ? SDL_GetDisplayForWindow(g_sdl_window) : SDL_GetPrimaryDisplay();
     if (!did) did = SDL_GetPrimaryDisplay();
@@ -145,6 +148,7 @@ void bayo_pump_sdl_events(void) {
         switch (ev.type) {
             case SDL_EVENT_QUIT:
                 g_quit_req = true;
+                bayo_ds_shutdown();
                 push_win_msg(0x0012u /* WM_QUIT */, 0, 0);
                 break;
             case SDL_EVENT_WINDOW_RESIZED:
@@ -176,11 +180,13 @@ void bayo_pump_sdl_events(void) {
                 break;
             }
             case SDL_EVENT_WINDOW_FOCUS_GAINED:
+                bayo_ds_on_focus_changed(true);
                 push_win_msg(0x0006u /* WM_ACTIVATE */, 1, 0);
                 push_win_msg(0x001Cu /* WM_ACTIVATEAPP */, 1, 0);
                 push_win_msg(0x0007u /* WM_SETFOCUS */, 0, 0);
                 break;
             case SDL_EVENT_WINDOW_FOCUS_LOST:
+                bayo_ds_on_focus_changed(false);
                 push_win_msg(0x0006u /* WM_ACTIVATE */, 0, 0);
                 push_win_msg(0x001Cu /* WM_ACTIVATEAPP */, 0, 0);
                 break;

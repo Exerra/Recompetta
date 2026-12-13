@@ -9,6 +9,7 @@
 #include "bayo_rt.h"
 #include "bayo_hrr.h"
 #include "bayo_overlay.h"
+#include "bayo_dualsense.h"
 
 typedef enum BayoIconStyle {
     ICON_STYLE_AUTO = 0,
@@ -148,12 +149,14 @@ void bayo_input_process_sdl_event(const SDL_Event *ev) {
         if (!g_gamepad) {
             g_gamepad = SDL_OpenGamepad(ev->gdevice.which);
             detect_gamepad_type(g_gamepad);
+            bayo_ds_on_connect(g_gamepad);
             bayo_overlay_mark_dirty();
         }
         return;
     }
     if (ev->type == SDL_EVENT_GAMEPAD_REMOVED) {
         if (g_gamepad && SDL_GetGamepadID(g_gamepad) == ev->gdevice.which) {
+            bayo_ds_on_disconnect(g_gamepad);
             SDL_CloseGamepad(g_gamepad);
             g_gamepad = NULL;
             bayo_overlay_mark_dirty();
@@ -250,10 +253,13 @@ void bayo_input_poll_sdl(void) {
         if (ids && cnt > 0) {
             g_gamepad = SDL_OpenGamepad(ids[0]);
             detect_gamepad_type(g_gamepad);
+            bayo_ds_on_connect(g_gamepad);
+            bayo_overlay_mark_dirty();
         }
         SDL_free(ids);
     }
     bayo_overlay_poll_gamepad(g_gamepad);
+    bayo_ds_tick(g_gamepad);
 }
 
 /* ============================================================================
@@ -325,7 +331,7 @@ static void xinp_SetState(XCtx *c) {
     if (user == 0 && g_gamepad && vib_va) {
         u16 lo = M16(vib_va + 0);
         u16 hi = M16(vib_va + 2);
-        SDL_RumbleGamepad(g_gamepad, lo, hi, 250);
+        bayo_ds_apply_rumble(g_gamepad, lo, hi);
         ret_stdcall(c, 0, 8);
         return;
     }

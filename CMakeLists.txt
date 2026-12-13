@@ -41,6 +41,7 @@ add_executable(BayonettaMac
     runtime/src/steam_shim.c
     runtime/src/audio_wasapi.mm
     runtime/src/input_sdl3.mm
+    runtime/src/dualsense_sdl3.mm
     runtime/src/icons_override.mm
     runtime/src/d3dx9_math.c
     runtime/src/d3d9_metal.mm
