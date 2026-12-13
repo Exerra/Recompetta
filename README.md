@@ -13,11 +13,26 @@ macOS runtime:
 
 - **Rendering:** Direct3D 9Ex → Apple Metal (all 568 SM3.0 shaders AOT-compiled to Metal)
 - **Audio:** WASAPI → CoreAudio (CRI AtomEx BGM/SFX)
-- **Input:** XInput/DirectInput → SDL3 (keyboard, mouse, Xbox and DualSense controllers)
+- **Input:** XInput/DirectInput → SDL3 (keyboard, mouse, Xbox, DualShock 4, and native PS5 DualSense)
 - **Platform:** Win32/CRT/Steam shims so the recompiled game runs unmodified
 - **Controller prompts:** live Xbox ↔ PS5 DualSense icon override (`F8`)
 
 No game data is included. You must own Bayonetta and supply your own files.
+
+---
+
+## Enhancements over the base PC release
+
+Because Recompetta compiles `Bayonetta.exe` natively to ARM64 and owns the rendering, timing, and input runtime, it goes beyond the original 2017 PC release in several ways:
+
+- **Native High Refresh Rate (up to 480 Hz / 120 Hz ProMotion):** Gameplay runs natively at your display's refresh rate at true 1.0× speed (with corrected dodge/combo/prompt timers and sub-millisecond frame pacing), while cutscenes, QTEs, and audio keep exact original sync. The base PC game is capped at 60 FPS. Switch live anytime with `F2` or the `F1` menu.
+- **Full PS5 DualSense & DualSense Edge support (USB & Bluetooth):**
+  - **Adaptive triggers (L2/R2):** Tactile dodge & weapon-set clicks, stiffer resistance before the 5th-dodge recovery penalty, Bat Within snap detent, Witch Time activation snap-release + resonant pulse, progressive heavy/weapon charge resistance, Torture/Climax QTE trigger vibration, and gentle menu guards — with `Off / Light / Medium / Strong` scaling and automatic fallback to Xbox One/Series impulse trigger rumble.
+  - **Dynamic lightbar & player LEDs:** Reacts live to Witch Time (lavender-white flash → Umbran violet), low health (red pulse), active combat, Torture/Climax QTEs, cutscenes (dimmed), pause, and menus — plus `Health` gradient, `Fixed Color` presets, brightness control, 5-dot player slot LEDs, and automatic neutral reset on exit/disconnect.
+  - **Tuned rumble & controller diagnostics:** Custom DualSense actuator rumble curve + `0%–100%` strength slider, plus live battery percentage, charging state, USB/Bluetooth indicator, and capability badges in the overlay.
+- **Dynamic PS5 / Xbox button prompts:** Automatically switches in-game HUD and QTE prompts to Retina PS5 DualSense glyphs when a PlayStation pad is connected (or toggle live with `F8`), without modifying any game archives.
+- **Native Metal in-game settings overlay (`F1`, `Cmd+,`, or `L1+R1+Options`):** Two-tab (`General` | `Controller`) Retina UI rendered directly in Metal with zero overhead when closed, auto-saved to `recompetta.ini`, including live FPS/battery status and practice cheats (`God Mode`, `One-Hit Kill`).
+- **Native Apple Silicon + Metal without translation layers:** No Wine, CrossOver, DXVK, or Rosetta overhead; all 568 shaders are AOT-compiled to Metal (no shader-compilation stutter), with native macOS Fullscreen Spaces and automatic cross-account Windows save adoption.
 
 ---
 
@@ -178,6 +193,8 @@ open Recompetta.app
 |---|---|
 | `--game-dir=DIR` | Game data directory (default: `GameFile` beside the app, else this repo) |
 | `--windowed` / `--fullscreen` | Start windowed or fullscreen (fullscreen is the default) |
+| `--fps=auto\|N` | Target gameplay FPS (`auto` matches display Hz, `60` = stock 60 FPS) |
+| `--no-hrr` | Disable High Refresh Rate and run at stock 60 FPS |
 | `--icons=auto\|ps5\|xbox` | Controller prompt style (default: auto-detect) |
 | `--trace-imports` | Log every Win32/CRT import call |
 | `--log-icons` | Log UI texture hashes considered for icon overrides |
@@ -198,6 +215,8 @@ open Recompetta.app
 
 | Key | Action |
 |---|---|
+| `F1`, `Cmd+,`, `L1+R1+Options` | Open/close in-game Settings overlay (`General` / `Controller` tabs) |
+| `F2` | Toggle High Refresh Rate (display Hz) vs stock 60 FPS live |
 | `Alt+Enter`, `Cmd+Ctrl+F`, `F11` | Toggle fullscreen |
 | `F8` | Cycle controller icon style (Auto → PS5 → Xbox) |
 | `F9` | Dump one frame of D3D9 diagnostics + screenshot (to `/tmp`) |
