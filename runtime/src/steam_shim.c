@@ -182,14 +182,43 @@ typedef HSteamUser (*fn_sc_ConnectToGlobalUser)(void *self, HSteamPipe pipe);
 typedef void       (*fn_sc_ReleaseUser)(void *self, HSteamPipe pipe, HSteamUser user);
 typedef void*      (*fn_sc_GetISteamUser)(void *self, HSteamUser user, HSteamPipe pipe, const char *ver);
 typedef void*      (*fn_sc_GetISteamFriends)(void *self, HSteamUser user, HSteamPipe pipe, const char *ver);
+typedef void*      (*fn_sc_GetISteamUtils)(void *self, HSteamPipe pipe, const char *ver);
 typedef void*      (*fn_sc_GetISteamUserStats)(void *self, HSteamUser user, HSteamPipe pipe, const char *ver);
 typedef void*      (*fn_sc_GetISteamApps)(void *self, HSteamUser user, HSteamPipe pipe, const char *ver);
 
-/* ISteamUser / ISteamFriends / ISteamApps vtable calls */
+/* ISteamUser / ISteamFriends / ISteamUtils / ISteamApps vtable calls */
+typedef HSteamUser  (*fn_su_GetHSteamUser)(void *self);
 typedef bool        (*fn_su_BLoggedOn)(void *self);
 typedef uint64_t    (*fn_su_GetSteamID)(void *self);
+typedef bool        (*fn_su_GetUserDataFolder)(void *self, char *buf, int32_t cub);
+typedef uint32_t    (*fn_su_GetAuthSessionTicket)(void *self, void *pTicket, int32_t cbMax, uint32_t *pcb);
+typedef void        (*fn_su_CancelAuthTicket)(void *self, uint32_t hTicket);
+typedef int32_t     (*fn_su_UserHasLicenseForApp)(void *self, uint64_t sid, uint32_t appID);
+typedef bool        (*fn_su_BIsBehindNAT)(void *self);
+
 typedef const char* (*fn_sf_GetPersonaName)(void *self);
+typedef int32_t     (*fn_sf_GetPersonaState)(void *self);
+typedef int32_t     (*fn_sf_GetFriendCount)(void *self, int32_t flags);
+typedef uint64_t    (*fn_sf_GetFriendByIndex)(void *self, int32_t idx, int32_t flags);
+typedef const char* (*fn_sf_GetFriendPersonaName)(void *self, uint64_t sid);
+typedef void        (*fn_sf_ActivateGameOverlay)(void *self, const char *dialog);
+typedef void        (*fn_sf_ActivateGameOverlayToUser)(void *self, const char *dialog, uint64_t sid);
+typedef void        (*fn_sf_ActivateGameOverlayToWebPage)(void *self, const char *url);
+typedef void        (*fn_sf_ActivateGameOverlayToStore)(void *self, uint32_t appID, int32_t flag);
+
+typedef uint32_t    (*fn_sutil_GetU32)(void *self);
+typedef int32_t     (*fn_sutil_GetI32)(void *self);
+typedef const char* (*fn_sutil_GetStr)(void *self);
+typedef bool        (*fn_sutil_GetBool)(void *self);
+typedef bool        (*fn_sutil_GetImageSize)(void *self, int32_t img, uint32_t *pw, uint32_t *ph);
+typedef bool        (*fn_sutil_GetImageRGBA)(void *self, int32_t img, uint8_t *dst, int32_t sz);
+typedef void        (*fn_sutil_SetPos)(void *self, int32_t pos);
+typedef void        (*fn_sutil_SetInset)(void *self, int32_t horiz, int32_t vert);
+
+typedef bool        (*fn_sa_GetBool)(void *self);
+typedef const char* (*fn_sa_GetStr)(void *self);
 typedef bool        (*fn_sa_BIsSubscribedApp)(void *self, uint32_t appID);
+typedef int32_t     (*fn_sa_GetAppBuildId)(void *self);
 
 /* ISteamUserStats011 vtable calls (macOS 64-bit Itanium ABI) */
 typedef bool        (*fn_st_RequestCurrentStats)(void *self);
@@ -202,6 +231,7 @@ typedef bool        (*fn_st_GetAchievement)(void *self, const char *name, bool *
 typedef bool        (*fn_st_SetAchievement)(void *self, const char *name);
 typedef bool        (*fn_st_GetAchievementAndUnlockTime)(void *self, const char *name, bool *achieved, uint32_t *utime);
 typedef bool        (*fn_st_StoreStats)(void *self);
+typedef int32_t     (*fn_st_GetAchievementIcon)(void *self, const char *name);
 typedef const char* (*fn_st_GetAchievementDisplayAttribute)(void *self, const char *name, const char *key);
 typedef bool        (*fn_st_IndicateAchievementProgress)(void *self, const char *name, uint32_t cur, uint32_t max);
 typedef uint32_t    (*fn_st_GetNumAchievements)(void *self);
@@ -248,6 +278,7 @@ static HSteamPipe             g_real_pipe = 0;
 static HSteamUser             g_real_user = 0;
 static void                  *g_real_suser = NULL;
 static void                  *g_real_sfriends = NULL;
+static void                  *g_real_sutils = NULL;
 static void                  *g_real_sstats = NULL;
 static void                  *g_real_sapps = NULL;
 static uint64_t               g_real_steam_id = 0;
@@ -368,6 +399,7 @@ static void real_steam_disconnect_locked(int new_state) {
     }
     g_real_suser = NULL;
     g_real_sfriends = NULL;
+    g_real_sutils = NULL;
     g_real_sstats = NULL;
     g_real_sapps = NULL;
     g_real_steam_id = 0;
@@ -544,6 +576,7 @@ static bool real_steam_connect_locked(void) {
 
     g_real_suser    = ((fn_sc_GetISteamUser)sc_vfn(g_real_client, 0x28))(g_real_client, g_real_user, g_real_pipe, "SteamUser019");
     g_real_sfriends = ((fn_sc_GetISteamFriends)sc_vfn(g_real_client, 0x40))(g_real_client, g_real_user, g_real_pipe, "SteamFriends015");
+    g_real_sutils   = ((fn_sc_GetISteamUtils)sc_vfn(g_real_client, 0x48))(g_real_client, g_real_pipe, "SteamUtils008");
     g_real_sstats   = ((fn_sc_GetISteamUserStats)sc_vfn(g_real_client, 0x68))(g_real_client, g_real_user, g_real_pipe, "STEAMUSERSTATS_INTERFACE_VERSION011");
     g_real_sapps    = ((fn_sc_GetISteamApps)sc_vfn(g_real_client, 0x78))(g_real_client, g_real_user, g_real_pipe, "STEAMAPPS_INTERFACE_VERSION008");
 
@@ -812,11 +845,96 @@ static u32 make_stub_iface(const char *name, BayoComFn custom_fn) {
     return obj_va;
 }
 
+static u32 stats_copy_temp_str(const char *s);
+
 /* Specific SteamApps008 methods */
-static void sa_BIsSubscribed(XCtx *c, void *u)     { (void)u; ret_stdcall(c, 1, 0); }
-static void sa_GetCurrentLang(XCtx *c, void *u)    { (void)u; static u32 s = 0; if (!s) s = bayo_strdup("english"); ret_stdcall(c, s, 0); }
-static void sa_GetAvailLangs(XCtx *c, void *u)     { (void)u; static u32 s = 0; if (!s) s = bayo_strdup("english,japanese,french,italian,german,spanish"); ret_stdcall(c, s, 0); }
-static void sa_BIsDlcInstalled(XCtx *c, void *u)   { (void)u; ret_stdcall(c, 1, 4); }
+static void sa_BIsSubscribed(XCtx *c, void *u) {
+    (void)u;
+    bool v = true;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked() && g_real_sapps)
+        v = ((fn_sa_GetBool)sc_vfn(g_real_sapps, 0x00))(g_real_sapps);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, v ? 1u : 0u, 0);
+}
+static void sa_BIsLowViolence(XCtx *c, void *u) {
+    (void)u;
+    bool v = false;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked() && g_real_sapps)
+        v = ((fn_sa_GetBool)sc_vfn(g_real_sapps, 0x08))(g_real_sapps);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, v ? 1u : 0u, 0);
+}
+static void sa_BIsCybercafe(XCtx *c, void *u) {
+    (void)u;
+    bool v = false;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked() && g_real_sapps)
+        v = ((fn_sa_GetBool)sc_vfn(g_real_sapps, 0x10))(g_real_sapps);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, v ? 1u : 0u, 0);
+}
+static void sa_BIsVACBanned(XCtx *c, void *u) {
+    (void)u;
+    bool v = false;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked() && g_real_sapps)
+        v = ((fn_sa_GetBool)sc_vfn(g_real_sapps, 0x18))(g_real_sapps);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, v ? 1u : 0u, 0);
+}
+static void sa_GetCurrentLang(XCtx *c, void *u) {
+    (void)u;
+    u32 res = 0;
+    pthread_mutex_lock(&g_steam_mtx);
+    const char *l = (real_steam_connected_locked() && g_real_sapps)
+        ? ((fn_sa_GetStr)sc_vfn(g_real_sapps, 0x20))(g_real_sapps)
+        : NULL;
+    res = stats_copy_temp_str((l && l[0]) ? l : "english");
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, res, 0);
+}
+static void sa_GetAvailLangs(XCtx *c, void *u) {
+    (void)u;
+    u32 res = 0;
+    pthread_mutex_lock(&g_steam_mtx);
+    const char *l = (real_steam_connected_locked() && g_real_sapps)
+        ? ((fn_sa_GetStr)sc_vfn(g_real_sapps, 0x28))(g_real_sapps)
+        : NULL;
+    res = stats_copy_temp_str((l && l[0]) ? l : "english,japanese,french,italian,german,spanish");
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, res, 0);
+}
+static void sa_BIsSubscribedApp(XCtx *c, void *u) {
+    (void)u;
+    u32 app = g_arg(c, 0);
+    bool v = true;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked() && g_real_sapps)
+        v = ((fn_sa_BIsSubscribedApp)sc_vfn(g_real_sapps, 0x30))(g_real_sapps, app);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, v ? 1u : 0u, 4);
+}
+static void sa_BIsDlcInstalled(XCtx *c, void *u) {
+    (void)u;
+    u32 app = g_arg(c, 0);
+    bool v = true;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked() && g_real_sapps)
+        v = ((fn_sa_BIsSubscribedApp)sc_vfn(g_real_sapps, 0x38))(g_real_sapps, app);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, v ? 1u : 0u, 4);
+}
+static void sa_GetAppBuildId(XCtx *c, void *u) {
+    (void)u;
+    int32_t bid = 1;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked() && g_real_sapps)
+        bid = ((fn_sa_GetAppBuildId)sc_vfn(g_real_sapps, 0xB0))(g_real_sapps);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, (u32)bid, 0);
+}
 
 /* ----------------------------------------------------------------------------
  * Steam ID handling for save portability & real-Steam reconciliation.
@@ -959,16 +1077,200 @@ u64 bayo_steam_id(void) {
 }
 
 /* Specific SteamUser019 methods */
-static void su_BLoggedOn(XCtx *c, void *u) { (void)u; ret_stdcall(c, 1, 0); }
+static void su_GetHSteamUser(XCtx *c, void *u) {
+    (void)u;
+    u32 r = 1u;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked() && g_real_suser)
+        r = (u32)((fn_su_GetHSteamUser)sc_vfn(g_real_suser, 0x00))(g_real_suser);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, r, 0);
+}
+static void su_BLoggedOn(XCtx *c, void *u) {
+    (void)u;
+    bool ok = true;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked() && g_real_suser)
+        ok = ((fn_su_BLoggedOn)sc_vfn(g_real_suser, 0x08))(g_real_suser);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, ok ? 1u : 0u, 0);
+}
 static void su_GetSteamID(XCtx *c, void *u) {
     (void)u;
     u32 out = g_arg(c, 0);
     if (out) M64(out) = bayo_steam_id();
     ret_stdcall(c, out, 4);
 }
+static void su_GetUserDataFolder(XCtx *c, void *u) {
+    (void)u;
+    char *buf = (char *)gptr(g_arg(c, 0));
+    int32_t sz = (int32_t)g_arg(c, 1);
+    bool ok = false;
+    if (buf && sz > 0) {
+        pthread_mutex_lock(&g_steam_mtx);
+        if (real_steam_connected_locked() && g_real_suser)
+            ok = ((fn_su_GetUserDataFolder)sc_vfn(g_real_suser, 0x30))(g_real_suser, buf, sz);
+        pthread_mutex_unlock(&g_steam_mtx);
+        if (!ok) {
+            snprintf(buf, (size_t)sz, "%s", g_save_dir[0] ? g_save_dir : ".");
+            ok = true;
+        }
+    }
+    ret_stdcall(c, ok ? 1u : 0u, 8);
+}
+static void su_GetAuthSessionTicket(XCtx *c, void *u) {
+    (void)u;
+    void *p = gptr(g_arg(c, 0));
+    int32_t max_cb = (int32_t)g_arg(c, 1);
+    uint32_t *pcb = (uint32_t *)gptr(g_arg(c, 2));
+    u32 r = 1u;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked() && g_real_suser && p && pcb)
+        r = ((fn_su_GetAuthSessionTicket)sc_vfn(g_real_suser, 0x68))(g_real_suser, p, max_cb, pcb);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, r, 12);
+}
+static void su_CancelAuthTicket(XCtx *c, void *u) {
+    (void)u;
+    u32 h = g_arg(c, 0);
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked() && g_real_suser)
+        ((fn_su_CancelAuthTicket)sc_vfn(g_real_suser, 0x80))(g_real_suser, h);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, 0, 4);
+}
+static void su_UserHasLicenseForApp(XCtx *c, void *u) {
+    (void)u;
+    u64 sid = g_arg64(c, 0);
+    u32 app = g_arg(c, 2);
+    int32_t r = 0; /* k_EUserHasLicenseResultHasLicense */
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked() && g_real_suser)
+        r = ((fn_su_UserHasLicenseForApp)sc_vfn(g_real_suser, 0x88))(g_real_suser, sid, app);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, (u32)r, 12);
+}
+static void su_BIsBehindNAT(XCtx *c, void *u) {
+    (void)u;
+    bool v = false;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked() && g_real_suser)
+        v = ((fn_su_BIsBehindNAT)sc_vfn(g_real_suser, 0x90))(g_real_suser);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, v ? 1u : 0u, 0);
+}
 
 /* Specific SteamUtils008 methods */
+static void sutil_GetSecondsSinceAppActive(XCtx *c, void *u) {
+    (void)u;
+    u32 r = 1u;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked() && g_real_sutils)
+        r = ((fn_sutil_GetU32)sc_vfn(g_real_sutils, 0x00))(g_real_sutils);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, r, 0);
+}
+static void sutil_GetSecondsSinceComputerActive(XCtx *c, void *u) {
+    (void)u;
+    u32 r = 1u;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked() && g_real_sutils)
+        r = ((fn_sutil_GetU32)sc_vfn(g_real_sutils, 0x08))(g_real_sutils);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, r, 0);
+}
+static void sutil_GetConnectedUniverse(XCtx *c, void *u) {
+    (void)u;
+    int32_t r = 1; /* k_EUniversePublic */
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked() && g_real_sutils)
+        r = ((fn_sutil_GetI32)sc_vfn(g_real_sutils, 0x10))(g_real_sutils);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, (u32)r, 0);
+}
+static void sutil_GetServerRealTime(XCtx *c, void *u) {
+    (void)u;
+    u32 r = (u32)time(NULL);
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked() && g_real_sutils)
+        r = ((fn_sutil_GetU32)sc_vfn(g_real_sutils, 0x18))(g_real_sutils);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, r, 0);
+}
+static void sutil_GetIPCountry(XCtx *c, void *u) {
+    (void)u;
+    u32 res = 0;
+    pthread_mutex_lock(&g_steam_mtx);
+    const char *s = (real_steam_connected_locked() && g_real_sutils)
+        ? ((fn_sutil_GetStr)sc_vfn(g_real_sutils, 0x20))(g_real_sutils)
+        : NULL;
+    res = stats_copy_temp_str((s && s[0]) ? s : "US");
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, res, 0);
+}
+static void sutil_GetImageSize(XCtx *c, void *u) {
+    (void)u;
+    int32_t img = (int32_t)g_arg(c, 0);
+    uint32_t *pw = (uint32_t *)gptr(g_arg(c, 1));
+    uint32_t *ph = (uint32_t *)gptr(g_arg(c, 2));
+    bool ok = false;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked() && g_real_sutils && pw && ph)
+        ok = ((fn_sutil_GetImageSize)sc_vfn(g_real_sutils, 0x28))(g_real_sutils, img, pw, ph);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, ok ? 1u : 0u, 12);
+}
+static void sutil_GetImageRGBA(XCtx *c, void *u) {
+    (void)u;
+    int32_t img = (int32_t)g_arg(c, 0);
+    uint8_t *dst = (uint8_t *)gptr(g_arg(c, 1));
+    int32_t sz = (int32_t)g_arg(c, 2);
+    bool ok = false;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked() && g_real_sutils && dst && sz > 0)
+        ok = ((fn_sutil_GetImageRGBA)sc_vfn(g_real_sutils, 0x30))(g_real_sutils, img, dst, sz);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, ok ? 1u : 0u, 12);
+}
 static void sutil_GetAppID(XCtx *c, void *u) { (void)u; ret_stdcall(c, BAYO_STEAM_APP_ID, 0); }
+static void sutil_SetOverlayNotificationPosition(XCtx *c, void *u) {
+    (void)u;
+    int32_t pos = (int32_t)g_arg(c, 0);
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked() && g_real_sutils)
+        ((fn_sutil_SetPos)sc_vfn(g_real_sutils, 0x50))(g_real_sutils, pos);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, 0, 4);
+}
+static void sutil_IsOverlayEnabled(XCtx *c, void *u) {
+    (void)u;
+    bool v = false;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked() && g_real_sutils)
+        v = ((fn_sutil_GetBool)sc_vfn(g_real_sutils, 0x88))(g_real_sutils);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, v ? 1u : 0u, 0);
+}
+static void sutil_GetSteamUILanguage(XCtx *c, void *u) {
+    (void)u;
+    u32 res = 0;
+    pthread_mutex_lock(&g_steam_mtx);
+    const char *s = (real_steam_connected_locked() && g_real_sutils)
+        ? ((fn_sutil_GetStr)sc_vfn(g_real_sutils, 0xB8))(g_real_sutils)
+        : NULL;
+    res = stats_copy_temp_str((s && s[0]) ? s : "english");
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, res, 0);
+}
+static void sutil_SetOverlayNotificationInset(XCtx *c, void *u) {
+    (void)u;
+    int32_t h = (int32_t)g_arg(c, 0), v = (int32_t)g_arg(c, 1);
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked() && g_real_sutils)
+        ((fn_sutil_SetInset)sc_vfn(g_real_sutils, 0xC8))(g_real_sutils, h, v);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, 0, 8);
+}
 
 /* Specific SteamFriends015 methods */
 static void sf_GetPersonaName(XCtx *c, void *u) {
@@ -980,6 +1282,88 @@ static void sf_GetPersonaName(XCtx *c, void *u) {
     snprintf((char *)gptr(s_buf), 128, "%s", nm);
     pthread_mutex_unlock(&g_steam_mtx);
     ret_stdcall(c, s_buf, 0);
+}
+static void sf_GetPersonaState(XCtx *c, void *u) {
+    (void)u;
+    int32_t st = 1; /* k_EPersonaStateOnline */
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked() && g_real_sfriends)
+        st = ((fn_sf_GetPersonaState)sc_vfn(g_real_sfriends, 0x10))(g_real_sfriends);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, (u32)st, 0);
+}
+static void sf_GetFriendCount(XCtx *c, void *u) {
+    (void)u;
+    int32_t flags = (int32_t)g_arg(c, 0);
+    int32_t cnt = 0;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked() && g_real_sfriends)
+        cnt = ((fn_sf_GetFriendCount)sc_vfn(g_real_sfriends, 0x18))(g_real_sfriends, flags);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, (u32)cnt, 4);
+}
+static void sf_GetFriendByIndex(XCtx *c, void *u) {
+    (void)u;
+    u32 sret = g_arg(c, 0);
+    int32_t idx = (int32_t)g_arg(c, 1);
+    int32_t flags = (int32_t)g_arg(c, 2);
+    uint64_t sid = 0;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked() && g_real_sfriends)
+        sid = ((fn_sf_GetFriendByIndex)sc_vfn(g_real_sfriends, 0x20))(g_real_sfriends, idx, flags);
+    pthread_mutex_unlock(&g_steam_mtx);
+    if (sret) M64(sret) = sid;
+    ret_stdcall(c, sret, 12);
+}
+static void sf_GetFriendPersonaName(XCtx *c, void *u) {
+    (void)u;
+    uint64_t sid = g_arg64(c, 0);
+    u32 res = 0;
+    pthread_mutex_lock(&g_steam_mtx);
+    const char *s = (real_steam_connected_locked() && g_real_sfriends)
+        ? ((fn_sf_GetFriendPersonaName)sc_vfn(g_real_sfriends, 0x38))(g_real_sfriends, sid)
+        : NULL;
+    res = stats_copy_temp_str(s ? s : "");
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, res, 8);
+}
+static void sf_ActivateGameOverlay(XCtx *c, void *u) {
+    (void)u;
+    const char *dlg = gstr(g_arg(c, 0));
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked() && g_real_sfriends && dlg)
+        ((fn_sf_ActivateGameOverlay)sc_vfn(g_real_sfriends, 0xD8))(g_real_sfriends, dlg);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, 0, 4);
+}
+static void sf_ActivateGameOverlayToUser(XCtx *c, void *u) {
+    (void)u;
+    const char *dlg = gstr(g_arg(c, 0));
+    uint64_t sid = g_arg64(c, 1);
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked() && g_real_sfriends && dlg)
+        ((fn_sf_ActivateGameOverlayToUser)sc_vfn(g_real_sfriends, 0xE0))(g_real_sfriends, dlg, sid);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, 0, 12);
+}
+static void sf_ActivateGameOverlayToWebPage(XCtx *c, void *u) {
+    (void)u;
+    const char *url = gstr(g_arg(c, 0));
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked() && g_real_sfriends && url)
+        ((fn_sf_ActivateGameOverlayToWebPage)sc_vfn(g_real_sfriends, 0xE8))(g_real_sfriends, url);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, 0, 4);
+}
+static void sf_ActivateGameOverlayToStore(XCtx *c, void *u) {
+    (void)u;
+    u32 app = g_arg(c, 0);
+    int32_t flag = (int32_t)g_arg(c, 1);
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked() && g_real_sfriends)
+        ((fn_sf_ActivateGameOverlayToStore)sc_vfn(g_real_sfriends, 0xF0))(g_real_sfriends, app, flag);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, 0, 8);
 }
 
 /* ----------------------------------------------------------------------------
@@ -1504,6 +1888,18 @@ static void stats_StoreStats(XCtx *c, void *u) {
     ret_stdcall(c, ok ? 1u : 0u, 0);
 }
 
+static void stats_GetAchievementIcon(XCtx *c, void *u) {
+    (void)u;
+    const char *name = gstr(g_arg(c, 0));
+    int32_t handle = 0;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (name && real_steam_connected_locked()) {
+        handle = ((fn_st_GetAchievementIcon)sc_vfn(g_real_sstats, 0x58))(g_real_sstats, name);
+    }
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, (u32)handle, 4);
+}
+
 static void stats_GetAchievementDisplayAttribute(XCtx *c, void *u) {
     (void)u;
     const char *name = gstr(g_arg(c, 0));
@@ -1577,7 +1973,7 @@ static void stats_GetAchievementName(XCtx *c, void *u) {
 }
 
 static void stats_GetLeaderboardName(XCtx *c, void *u) {
-    (void)u; ret_stdcall(c, stats_empty_str(), 4);
+    (void)u; ret_stdcall(c, stats_empty_str(), 8);
 }
 
 static void init_steam_ifaces(void) {
@@ -1585,32 +1981,77 @@ static void init_steam_ifaces(void) {
     /* SteamUser019 */
     {
         BayoComFn vt[32]; for (int i = 0; i < 32; i++) vt[i] = st_ret0_0;
-        vt[1] = su_BLoggedOn;
-        vt[2] = su_GetSteamID;
+        vt[0]  = su_GetHSteamUser;
+        vt[1]  = su_BLoggedOn;
+        vt[2]  = su_GetSteamID;
+        vt[3]  = st_ret0_20;
+        vt[4]  = st_ret0_8;
+        vt[5]  = st_ret0_12;
+        vt[6]  = su_GetUserDataFolder;
+        vt[9]  = st_ret0_12;
+        vt[10] = st_ret0_28;
+        vt[11] = st_ret0_24;
+        vt[13] = su_GetAuthSessionTicket;
+        vt[14] = st_ret0_16;
+        vt[15] = st_ret0_8;
+        vt[16] = su_CancelAuthTicket;
+        vt[17] = su_UserHasLicenseForApp;
+        vt[18] = su_BIsBehindNAT;
+        vt[19] = st_ret0_16;
+        vt[20] = st_ret0_64_8;
+        vt[21] = st_ret0_12;
         u32 v = bayo_create_com_vtable(vt, 32, NULL, "ISteamUser");
         g_iface_user = bayo_alloc_com(16); M32(g_iface_user) = v;
     }
     /* SteamFriends015 */
     {
         BayoComFn vt[64]; for (int i = 0; i < 64; i++) vt[i] = st_ret0_0;
-        vt[0] = sf_GetPersonaName;
+        vt[0]  = sf_GetPersonaName;
+        vt[1]  = st_ret0_64_4;
+        vt[2]  = sf_GetPersonaState;
+        vt[3]  = sf_GetFriendCount;
+        vt[4]  = sf_GetFriendByIndex;
+        vt[7]  = sf_GetFriendPersonaName;
+        vt[27] = sf_ActivateGameOverlay;
+        vt[28] = sf_ActivateGameOverlayToUser;
+        vt[29] = sf_ActivateGameOverlayToWebPage;
+        vt[30] = sf_ActivateGameOverlayToStore;
         u32 v = bayo_create_com_vtable(vt, 64, NULL, "ISteamFriends");
         g_iface_friends = bayo_alloc_com(16); M32(g_iface_friends) = v;
     }
     /* SteamUtils008 */
     {
         BayoComFn vt[32]; for (int i = 0; i < 32; i++) vt[i] = st_ret0_0;
-        vt[9] = sutil_GetAppID;
+        vt[0]  = sutil_GetSecondsSinceAppActive;
+        vt[1]  = sutil_GetSecondsSinceComputerActive;
+        vt[2]  = sutil_GetConnectedUniverse;
+        vt[3]  = sutil_GetServerRealTime;
+        vt[4]  = sutil_GetIPCountry;
+        vt[5]  = sutil_GetImageSize;
+        vt[6]  = sutil_GetImageRGBA;
+        vt[9]  = sutil_GetAppID;
+        vt[10] = sutil_SetOverlayNotificationPosition;
+        vt[11] = st_ret0_12;
+        vt[12] = st_ret0_8;
+        vt[13] = st_ret0_24;
+        vt[17] = sutil_IsOverlayEnabled;
+        vt[23] = sutil_GetSteamUILanguage;
+        vt[25] = sutil_SetOverlayNotificationInset;
         u32 v = bayo_create_com_vtable(vt, 32, NULL, "ISteamUtils");
         g_iface_utils = bayo_alloc_com(16); M32(g_iface_utils) = v;
     }
-    /* SteamApps008 */
+    /* SteamApps008 (exact SDK vtable slot order) */
     {
         BayoComFn vt[32]; for (int i = 0; i < 32; i++) vt[i] = st_ret0_0;
-        vt[0] = sa_BIsSubscribed;
-        vt[6] = sa_GetCurrentLang;
-        vt[7] = sa_GetAvailLangs;
-        vt[9] = sa_BIsDlcInstalled;
+        vt[0]  = sa_BIsSubscribed;
+        vt[1]  = sa_BIsLowViolence;
+        vt[2]  = sa_BIsCybercafe;
+        vt[3]  = sa_BIsVACBanned;
+        vt[4]  = sa_GetCurrentLang;
+        vt[5]  = sa_GetAvailLangs;
+        vt[6]  = sa_BIsSubscribedApp;
+        vt[7]  = sa_BIsDlcInstalled;
+        vt[22] = sa_GetAppBuildId;
         u32 v = bayo_create_com_vtable(vt, 32, NULL, "ISteamApps");
         g_iface_apps = bayo_alloc_com(16); M32(g_iface_apps) = v;
     }
@@ -1658,12 +2099,12 @@ static void init_steam_ifaces(void) {
         vt[8]  = stats_ClearAchievement;               /* ClearAchievement(name) [BLOCKED]    (4) */
         vt[9]  = stats_GetAchievementAndUnlockTime;    /* (name, bool*, uint32*)             (12) */
         vt[10] = stats_StoreStats;                     /* StoreStats()                            */
-        vt[11] = st_ret0_4;                            /* GetAchievementIcon(name)            (4) */
+        vt[11] = stats_GetAchievementIcon;             /* GetAchievementIcon(name)            (4) */
         vt[12] = stats_GetAchievementDisplayAttribute; /* (name, attr)                        (8) */
         vt[13] = stats_IndicateAchievementProgress;    /* (name, cur, max)                   (12) */
         vt[14] = stats_GetNumAchievements;             /* GetNumAchievements()                    */
         vt[15] = stats_GetAchievementName;             /* GetAchievementName(idx)             (4) */
-        vt[16] = st_ret0_8;                            /* RequestUserStats(CSteamID)          (8) */
+        vt[16] = st_ret0_64_8;                         /* RequestUserStats(CSteamID)          (8) */
         vt[17] = st_ret0_16;                           /* GetUserStat(float*)                (16) */
         vt[18] = st_ret0_16;                           /* GetUserStat(int32*)                (16) */
         vt[19] = st_ret0_16;                           /* GetUserAchievement                 (16) */
@@ -1671,15 +2112,15 @@ static void init_steam_ifaces(void) {
         vt[21] = stats_ResetAllStats;                  /* ResetAllStats(bool) [BLOCKED]       (4) */
         vt[22] = st_ret0_64_12;                        /* FindOrCreateLeaderboard            (12) */
         vt[23] = st_ret0_64_4;                         /* FindLeaderboard(name)               (4) */
-        vt[24] = stats_GetLeaderboardName;             /* GetLeaderboardName(lb)              (4) */
-        vt[25] = st_ret0_4;                            /* GetLeaderboardEntryCount            (4) */
-        vt[26] = st_ret0_4;                            /* GetLeaderboardSortMethod            (4) */
-        vt[27] = st_ret0_4;                            /* GetLeaderboardDisplayType           (4) */
-        vt[28] = st_ret0_16;                           /* DownloadLeaderboardEntries         (16) */
-        vt[29] = st_ret0_12;                           /* DownloadLeaderboardEntriesForUsers (12) */
-        vt[30] = st_ret0_20;                           /* GetDownloadedLeaderboardEntry      (20) */
-        vt[31] = st_ret0_20;                           /* UploadLeaderboardScore             (20) */
-        vt[32] = st_ret0_12;                           /* AttachLeaderboardUGC               (12) */
+        vt[24] = stats_GetLeaderboardName;             /* GetLeaderboardName(u64 lb)          (8) */
+        vt[25] = st_ret0_8;                            /* GetLeaderboardEntryCount(u64 lb)    (8) */
+        vt[26] = st_ret0_8;                            /* GetLeaderboardSortMethod(u64 lb)    (8) */
+        vt[27] = st_ret0_8;                            /* GetLeaderboardDisplayType(u64 lb)   (8) */
+        vt[28] = st_ret0_20;                           /* DownloadLeaderboardEntries         (20) */
+        vt[29] = st_ret0_16;                           /* DownloadLeaderboardEntriesForUsers (16) */
+        vt[30] = st_ret0_24;                           /* GetDownloadedLeaderboardEntry      (24) */
+        vt[31] = st_ret0_24;                           /* UploadLeaderboardScore             (24) */
+        vt[32] = st_ret0_16;                           /* AttachLeaderboardUGC               (16) */
         vt[33] = st_ret0_0;                            /* GetNumberOfCurrentPlayers()             */
         vt[34] = st_ret0_0;                            /* RequestGlobalAchievementPercentages()   */
         vt[35] = st_ret0_16;                           /* GetMostAchievedAchievementInfo     (16) */
