@@ -29,6 +29,7 @@ std::atomic<bool> g_rt_scale_dirty{ false };
 std::atomic<bool> g_skip_intro{ true };
 std::atomic<int>  g_fov_deg{ 0 }; /* 0 = Game Default, else 45..90 */
 std::atomic<bool> g_hide_hud{ false };
+std::atomic<int>  g_disable_gradient{ 0 };
 
 static inline bool is_valid_guest_ptr(u32 va) {
     return va >= 0x00400000u && va < 0x7F000000u && (va & 3u) == 0u;
@@ -241,4 +242,12 @@ extern "C" bool bayo_fixes_get_hide_hud(void) {
 
 extern "C" void bayo_fixes_set_hide_hud(bool enabled) {
     g_hide_hud.store(enabled, std::memory_order_relaxed);
+}
+
+extern "C" int bayo_fixes_get_disable_gradient(void) {
+    return g_disable_gradient.load(std::memory_order_relaxed);
+}
+
+extern "C" void bayo_fixes_set_disable_gradient(int enabled) {
+    g_disable_gradient.store(enabled ? 1 : 0, std::memory_order_relaxed);
 }

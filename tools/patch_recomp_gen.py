@@ -259,6 +259,35 @@ def patch_hit_kill():
     return True
 
 
+def patch_disable_gradient():
+    """BayoHook Disable Gradient: zero the scene colour gradient float at
+    [ecx+0x70] stored at 0043b073 inside xf_0043ad90."""
+    path = ROOT / "recomp/gen/src/page_0043.c"
+    src = path.read_text()
+    if "disable gradient" in src:
+        return False
+    if "bayo_fixes_get_disable_gradient" not in src:
+        src = src.replace('#include "xrc.h"\n',
+                          '#include "xrc.h"\nextern int bayo_fixes_get_disable_gradient(void);\n', 1)
+    anchor = """\
+    /* 0043b073 movss movss.d [ecx + 0x70], xmm2 */
+    { XEA_T _ea = (XEA_T)(r_ecx) + 0x70u;
+    MX32(_ea) = X[2].u[0];
+    }
+"""
+    patch = """\
+    /* 0043b073 movss movss.d [ecx + 0x70], xmm2 (disable gradient: store 0.0f) */
+    { XEA_T _ea = (XEA_T)(r_ecx) + 0x70u;
+    MX32(_ea) = bayo_fixes_get_disable_gradient() ? 0u : X[2].u[0];
+    }
+"""
+    if anchor not in src:
+        raise SystemExit("disable gradient anchor not found")
+    path.write_text(src.replace(anchor, patch, 1))
+    print("patched %s (disable gradient)" % path)
+    return True
+
+
 def main():
     if not PATH.exists():
         print("%s not found - generate the recomp output first" % PATH, file=sys.stderr)
@@ -278,6 +307,7 @@ def main():
         print("already patched")
     patch_god_mode()
     patch_hit_kill()
+    patch_disable_gradient()
     return 0
 
 

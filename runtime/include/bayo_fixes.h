@@ -59,6 +59,10 @@ void        bayo_fixes_set_fov_deg(int deg);
 bool        bayo_fixes_get_hide_hud(void);
 void        bayo_fixes_set_hide_hud(bool enabled);
 
+/* Disable Gradient (BayoHook: zeroes scene colour gradient strength at [ecx+0x70] in 0x0043ad90) */
+int         bayo_fixes_get_disable_gradient(void);
+void        bayo_fixes_set_disable_gradient(int enabled);
+
 #ifdef __cplusplus
 }
 #endif
