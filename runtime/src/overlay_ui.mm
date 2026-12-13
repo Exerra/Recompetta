@@ -94,6 +94,7 @@ enum CtrlRowId {
 
 enum SteamRowId {
     SROW_ENABLE = 0,
+    SROW_CLOUD,
     SROW_RECONNECT,
     SROW_SYNC,
     SROW_TOASTS,
@@ -273,6 +274,12 @@ static void row_adjust(int row, int dir) {
             case SROW_ENABLE:
                 g_steam_sync_armed = false;
                 bayo_steam_set_enabled(!bayo_steam_get_enabled());
+                bayo_config_save();
+                g_dirty = true;
+                break;
+            case SROW_CLOUD:
+                g_steam_sync_armed = false;
+                bayo_steam_set_cloud_enabled(!bayo_steam_get_cloud_enabled());
                 bayo_config_save();
                 g_dirty = true;
                 break;
@@ -858,15 +865,20 @@ static void redraw_card_texture(id<MTLDevice> dev) {
                            steamCount, sst.unlocked_local, sst.total_achievements, sst.unsynced_count];
         draw_text_ns(line2, CGRectMake(66, 180, kCardW - 132, 24), diagFont, goldCol, NSTextAlignmentLeft);
 
+        NSString *cloudStatus = sst.cloud_active
+            ? [NSString stringWithFormat:@"Steam Cloud: ACTIVE (acct=%s, app=%s)",
+               sst.cloud_acct_enabled ? "ON" : "OFF", sst.cloud_app_enabled ? "ON" : "OFF"]
+            : (sst.cloud_opt_in ? @"Steam Cloud: Armed (connect Steam to activate)" : @"Saves: Local only");
         NSString *line3 = sst.save_id_mismatch
             ? [NSString stringWithFormat:@"Save SteamID mismatch (saves=%llu) — saves kept untouched; set BAYO_STEAM_ID to override",
                (unsigned long long)sst.save_steam_id]
-            : [NSString stringWithFormat:@"Status: %s   ·   Saves remain local (RemoteStorage not forwarded)",
-               sst.last_store_status[0] ? sst.last_store_status : "Ready"];
+            : [NSString stringWithFormat:@"Status: %s   ·   %@",
+               sst.last_store_status[0] ? sst.last_store_status : "Ready", cloudStatus];
         draw_text_ns(line3, CGRectMake(66, 204, kCardW - 132, 22), diagFont,
                      sst.save_id_mismatch ? warnCol : mutedCol, NSTextAlignmentLeft);
 
         NSString *enVal = sst.opt_in ? (sst.env_forced ? @"ON (env)" : @"ON") : @"OFF";
+        NSString *cloudVal = sst.cloud_opt_in ? (sst.cloud_active ? @"ON (Cloud)" : @"ON (Offline)") : @"OFF (Local)";
         NSString *connVal = (sst.state == BAYO_STEAM_STATE_CONNECTED) ? @"Connected"
                           : (!sst.opt_in ? @"Offline" : @"Reconnect ↻");
         NSString *syncVal = nil;
@@ -884,54 +896,57 @@ static void redraw_card_texture(id<MTLDevice> dev) {
         NSString *toastVal = bayo_steam_get_toasts_enabled() ? @"ON" : @"OFF";
 
         NSString *labels[STEAM_ROW_COUNT] = {
-            @"Steam Achievements",
+            @"Steam Integration",
+            @"Steam Cloud Saves",
             @"Steam Connection",
             @"Sync Offline Backlog",
             @"Achievement Toasts",
         };
         NSString *values[STEAM_ROW_COUNT] = {
-            enVal, connVal, syncVal, toastVal
+            enVal, cloudVal, connVal, syncVal, toastVal
         };
 
-        const CGFloat rowStartY = 250;
-        const CGFloat rowH = 74;
-        const CGFloat rowGap = 12;
+        const CGFloat rowStartY = 248;
+        const CGFloat rowH = 68;
+        const CGFloat rowGap = 10;
 
         for (int r = 0; r < STEAM_ROW_COUNT; r++) {
             CGFloat y = rowStartY + r * (rowH + rowGap);
             CGRect rr = CGRectMake(48, y, kCardW - 96, rowH);
             bool sel = (r == g_sel);
             if (sel) {
-                cg_fill_rounded_rect(ctx, rr, 14, 0.25, 0.17, 0.36, 0.78);
-                cg_stroke_rounded_rect(ctx, rr, 14, 2.0, 0.93, 0.79, 0.46, 0.95);
-                cg_fill_rounded_rect(ctx, CGRectMake(54, y + 12, 6, rowH - 24), 3, 0.95, 0.80, 0.44, 1.0);
+                cg_fill_rounded_rect(ctx, rr, 12, 0.25, 0.17, 0.36, 0.78);
+                cg_stroke_rounded_rect(ctx, rr, 12, 2.0, 0.93, 0.79, 0.46, 0.95);
+                cg_fill_rounded_rect(ctx, CGRectMake(54, y + 10, 6, rowH - 20), 3, 0.95, 0.80, 0.44, 1.0);
             } else {
-                cg_fill_rounded_rect(ctx, rr, 14, 0.10, 0.09, 0.16, 0.65);
-                cg_stroke_rounded_rect(ctx, rr, 14, 1.0, 1.0, 1.0, 1.0, 0.08);
+                cg_fill_rounded_rect(ctx, rr, 12, 0.10, 0.09, 0.16, 0.65);
+                cg_stroke_rounded_rect(ctx, rr, 12, 1.0, 1.0, 1.0, 1.0, 0.08);
             }
 
-            draw_text_ns(labels[r], CGRectMake(78, y + 20, 480, 34),
+            draw_text_ns(labels[r], CGRectMake(78, y + 18, 480, 32),
                          labelFont, sel ? goldCol : textCol, NSTextAlignmentLeft);
 
-            CGRect pill = CGRectMake(kCardW - 404, y + 13, 336, 48);
+            CGRect pill = CGRectMake(kCardW - 404, y + 11, 336, 46);
             cg_fill_rounded_rect(ctx, pill, 10, sel ? 0.14 : 0.07, sel ? 0.10 : 0.06, sel ? 0.22 : 0.12, 0.92);
             cg_stroke_rounded_rect(ctx, pill, 10, 1.2, 0.85, 0.70, 0.36, sel ? 0.75 : 0.25);
 
             NSColor *vc = sel ? goldCol : textCol;
             if (r == SROW_ENABLE) vc = sst.opt_in ? onCol : offCol;
+            else if (r == SROW_CLOUD) vc = sst.cloud_active ? onCol : (sst.cloud_opt_in ? warnCol : offCol);
             else if (r == SROW_RECONNECT) vc = (sst.state == BAYO_STEAM_STATE_CONNECTED) ? onCol : (sst.opt_in ? warnCol : offCol);
             else if (r == SROW_SYNC) vc = g_steam_sync_armed ? warnCol : ((sst.state == BAYO_STEAM_STATE_CONNECTED && sst.unsynced_count > 0) ? onCol : offCol);
             else if (r == SROW_TOASTS) vc = bayo_steam_get_toasts_enabled() ? onCol : offCol;
 
-            NSString *valDisplay = (r == SROW_ENABLE || r == SROW_TOASTS)
+            NSString *valDisplay = (r == SROW_ENABLE || r == SROW_CLOUD || r == SROW_TOASTS)
                 ? [NSString stringWithFormat:@"‹   %@   ›", values[r]]
                 : values[r];
-            draw_text_ns(valDisplay, CGRectMake(pill.origin.x + 8, y + 21, pill.size.width - 16, 32),
+            draw_text_ns(valDisplay, CGRectMake(pill.origin.x + 8, y + 18, pill.size.width - 16, 30),
                          valFont, vc, NSTextAlignmentCenter);
         }
 
         NSString *descs[STEAM_ROW_COUNT] = {
-            @"Unofficial opt-in. Uses your running macOS Steam client (App ID 460790) to unlock earned achievements. Friends will see you playing Bayonetta and playtime may accrue.",
+            @"Unofficial opt-in. Uses your running macOS Steam client (App ID 460790) for achievements, stats, and leaderboards. Playtime and presence may update.",
+            @"Opt-in Steam Cloud saves (ISteamRemoteStorage013). When ON and connected, saves read/write via Steam Cloud instead of local Application Support.",
             @"Connects directly to Steam.app's local steamclient.dylib (no extra files needed). Press Enter / A to retry if you just opened Steam.",
             @"Pushes achievements recorded offline in Recompetta to your real Steam profile (requires confirmation). Never clears or re-locks achievements.",
             @"Displays Recompetta's native Metal unlock toast when an achievement triggers (recommended since Steam's overlay does not attach).",
@@ -1048,6 +1063,8 @@ extern "C" void bayo_config_load(void) {
             else                               bayo_ds_set_trigger_strength(BAYO_TRIGGERS_MEDIUM);
         } else if (strcmp(k, "steam_achievements") == 0) {
             bayo_steam_set_enabled_from_config(atoi(v) != 0);
+        } else if (strcmp(k, "steam_cloud_saves") == 0) {
+            bayo_steam_set_cloud_enabled_from_config(atoi(v) != 0);
         } else if (strcmp(k, "achievement_toasts") == 0) {
             bayo_steam_set_toasts_enabled(atoi(v) != 0);
         } else if (strcmp(k, "dof_scale") == 0) {
@@ -1113,6 +1130,7 @@ extern "C" void bayo_config_save(void) {
     fprintf(f, "restore_led_on_exit=%d\n", bayo_ds_get_restore_on_exit() ? 1 : 0);
     fprintf(f, "adaptive_triggers=%s\n", ts_s);
     fprintf(f, "steam_achievements=%d\n", bayo_steam_get_enabled() ? 1 : 0);
+    fprintf(f, "steam_cloud_saves=%d\n", bayo_steam_get_cloud_enabled() ? 1 : 0);
     fprintf(f, "achievement_toasts=%d\n", bayo_steam_get_toasts_enabled() ? 1 : 0);
     fprintf(f, "dof_scale=%d\n", bayo_fixes_get_dof_mode());
     fprintf(f, "shadow_filter=%d\n", bayo_fixes_get_shadow_filter());
@@ -1269,9 +1287,13 @@ bool bayo_overlay_handle_sdl_event(const SDL_Event *ev) {
                 int rcnt = current_row_count();
                 float rowStartY = (g_tab == TAB_GENERAL) ? 154.0f
                                 : ((g_tab == TAB_GRAPHICS) ? 152.0f
-                                : ((g_tab == TAB_CONTROLLER) ? 226.0f : 250.0f));
-                float rowH      = (g_tab == TAB_GRAPHICS) ? 66.0f : ((g_tab == TAB_CONTROLLER) ? 58.0f : 74.0f);
-                float rowStride = (g_tab == TAB_GRAPHICS) ? 76.0f : ((g_tab == TAB_CONTROLLER) ? 66.0f : 86.0f);
+                                : ((g_tab == TAB_CONTROLLER) ? 226.0f : 248.0f));
+                float rowH      = (g_tab == TAB_GRAPHICS) ? 66.0f
+                                : ((g_tab == TAB_CONTROLLER) ? 58.0f
+                                : ((g_tab == TAB_STEAM) ? 68.0f : 74.0f));
+                float rowStride = (g_tab == TAB_GRAPHICS) ? 76.0f
+                                : ((g_tab == TAB_CONTROLLER) ? 66.0f
+                                : ((g_tab == TAB_STEAM) ? 78.0f : 86.0f));
                 for (int r = 0; r < rcnt; r++) {
                     float ry = rowStartY + r * rowStride;
                     if (cy >= ry && cy <= ry + rowH) {

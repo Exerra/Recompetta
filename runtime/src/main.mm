@@ -161,6 +161,10 @@ int main(int argc, char **argv) {
         if (env_steam_ach && env_steam_ach[0]) {
             bayo_steam_set_enabled_from_env(atoi(env_steam_ach) != 0);
         }
+        const char *env_steam_cloud = getenv("BAYO_STEAM_CLOUD");
+        if (env_steam_cloud && env_steam_cloud[0]) {
+            bayo_steam_set_cloud_enabled(atoi(env_steam_cloud) != 0);
+        }
 
         for (int i = 1; i < argc; i++) {
             if (strcmp(argv[i], "--trace-imports") == 0) {

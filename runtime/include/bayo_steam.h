@@ -32,6 +32,10 @@ typedef struct {
     int      unsynced_count;        /* Local ledger entries not yet synced to Steam */
     int      save_id_mismatch;      /* Non-zero if existing saves belong to a different real SteamID */
     uint64_t save_steam_id;         /* Conflicting real SteamID from saves (if mismatch) */
+    bool     cloud_opt_in;          /* Effective Steam Cloud opt-in state (default false) */
+    bool     cloud_active;          /* True when connected + cloud opt-in + ISteamRemoteStorage acquired */
+    bool     cloud_acct_enabled;    /* Steam client account-level Cloud setting */
+    bool     cloud_app_enabled;     /* Steam client app-level Cloud setting */
     char     last_store_status[96]; /* Last StoreStats / sync result summary */
 } BayoSteamStatus;
 
@@ -40,6 +44,11 @@ bool bayo_steam_get_enabled(void);
 void bayo_steam_set_enabled(bool enabled);
 void bayo_steam_set_enabled_from_config(bool enabled);
 void bayo_steam_set_enabled_from_env(bool enabled);
+
+/* Opt-in Steam Cloud Saves (persisted as steam_cloud_saves=0|1; default 0 / local saves). */
+bool bayo_steam_get_cloud_enabled(void);
+void bayo_steam_set_cloud_enabled(bool enabled);
+void bayo_steam_set_cloud_enabled_from_config(bool enabled);
 
 /* Achievement unlock toast toggle (persisted as achievement_toasts=0|1; default 1). */
 bool bayo_steam_get_toasts_enabled(void);

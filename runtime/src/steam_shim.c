@@ -212,6 +212,7 @@ typedef void*      (*fn_sc_GetISteamFriends)(void *self, HSteamUser user, HSteam
 typedef void*      (*fn_sc_GetISteamUtils)(void *self, HSteamPipe pipe, const char *ver);
 typedef void*      (*fn_sc_GetISteamUserStats)(void *self, HSteamUser user, HSteamPipe pipe, const char *ver);
 typedef void*      (*fn_sc_GetISteamApps)(void *self, HSteamUser user, HSteamPipe pipe, const char *ver);
+typedef void*      (*fn_sc_GetISteamRemoteStorage)(void *self, HSteamUser user, HSteamPipe pipe, const char *ver);
 
 /* ISteamUser / ISteamFriends / ISteamUtils / ISteamApps vtable calls */
 typedef HSteamUser  (*fn_su_GetHSteamUser)(void *self);
@@ -277,6 +278,25 @@ typedef uint64_t    (*fn_st_UploadLeaderboardScore)(void *self, uint64_t lb, int
 typedef uint64_t    (*fn_st_AttachLeaderboardUGC)(void *self, uint64_t lb, uint64_t ugc);
 typedef uint64_t    (*fn_st_GetNumberOfCurrentPlayers)(void *self);
 
+/* ISteamRemoteStorage013 vtable calls (macOS 64-bit Itanium ABI) */
+typedef bool        (*fn_srs_FileWrite)(void *self, const char *fname, const void *data, int32_t sz);
+typedef int32_t     (*fn_srs_FileRead)(void *self, const char *fname, void *data, int32_t sz);
+typedef uint64_t    (*fn_srs_FileWriteAsync)(void *self, const char *fname, const void *data, uint32_t sz);
+typedef uint64_t    (*fn_srs_FileReadAsync)(void *self, const char *fname, uint32_t off, uint32_t sz);
+typedef bool        (*fn_srs_FileReadAsyncComplete)(void *self, uint64_t h, void *buf, uint32_t sz);
+typedef bool        (*fn_srs_FileBool)(void *self, const char *fname);
+typedef uint64_t    (*fn_srs_FileShare)(void *self, const char *fname);
+typedef bool        (*fn_srs_SetSyncPlatforms)(void *self, const char *fname, int32_t plats);
+typedef int32_t     (*fn_srs_GetFileSize)(void *self, const char *fname);
+typedef int64_t     (*fn_srs_GetFileTimestamp)(void *self, const char *fname);
+typedef int32_t     (*fn_srs_GetFileCount)(void *self);
+typedef const char* (*fn_srs_GetFileNameAndSize)(void *self, int32_t idx, int32_t *psz);
+typedef bool        (*fn_srs_GetQuota)(void *self, int32_t *ptot, int32_t *pavail);
+typedef bool        (*fn_srs_GetBool)(void *self);
+typedef void        (*fn_srs_SetCloudEnabledForApp)(void *self, bool enabled);
+typedef uint64_t    (*fn_srs_UGCDownload)(void *self, uint64_t h, uint32_t prio);
+typedef int32_t     (*fn_srs_UGCRead)(void *self, uint64_t h, void *dst, int32_t sz, uint32_t off, int32_t act);
+
 /* Pending completed real Steam async CallResult (drained on guest thread inside SteamAPI_RunCallbacks) */
 typedef struct {
     uint64_t hAPICall;
@@ -316,6 +336,7 @@ static pthread_mutex_t g_steam_mtx = PTHREAD_MUTEX_INITIALIZER;
 /* Settings & real Steam client handles */
 static bool                   g_opt_in = false;
 static bool                   g_env_forced = false;
+static bool                   g_cloud_opt_in = false;
 static bool                   g_toasts_enabled = true;
 static int                    g_steam_state = BAYO_STEAM_STATE_OFF;
 static void                  *g_sc_lib = NULL;
@@ -331,6 +352,7 @@ static void                  *g_real_sfriends = NULL;
 static void                  *g_real_sutils = NULL;
 static void                  *g_real_sstats = NULL;
 static void                  *g_real_sapps = NULL;
+static void                  *g_real_sstorage = NULL;
 static uint64_t               g_real_steam_id = 0;
 static char                   g_real_persona[64] = {0};
 static bool                   g_real_stats_ready = false;
@@ -359,6 +381,10 @@ static void real_steam_reconcile_ledger_locked(void);
 
 static bool real_steam_connected_locked(void) {
     return g_steam_state == BAYO_STEAM_STATE_CONNECTED && g_real_sstats != NULL && g_real_pipe != 0;
+}
+
+static bool real_steam_cloud_active_locked(void) {
+    return g_cloud_opt_in && real_steam_connected_locked() && g_real_sstorage != NULL;
 }
 
 static void queue_guest_callback_locked(const PendingGuestCallback *ev) {
@@ -491,6 +517,7 @@ static void real_steam_disconnect_locked(int new_state) {
     g_real_sutils = NULL;
     g_real_sstats = NULL;
     g_real_sapps = NULL;
+    g_real_sstorage = NULL;
     g_real_steam_id = 0;
     g_real_persona[0] = 0;
     g_real_stats_ready = false;
@@ -685,6 +712,7 @@ static bool real_steam_connect_locked(void) {
     g_real_sutils   = ((fn_sc_GetISteamUtils)sc_vfn(g_real_client, 0x48))(g_real_client, g_real_pipe, "SteamUtils008");
     g_real_sstats   = ((fn_sc_GetISteamUserStats)sc_vfn(g_real_client, 0x68))(g_real_client, g_real_user, g_real_pipe, "STEAMUSERSTATS_INTERFACE_VERSION011");
     g_real_sapps    = ((fn_sc_GetISteamApps)sc_vfn(g_real_client, 0x78))(g_real_client, g_real_user, g_real_pipe, "STEAMAPPS_INTERFACE_VERSION008");
+    g_real_sstorage = ((fn_sc_GetISteamRemoteStorage)sc_vfn(g_real_client, 0x88))(g_real_client, g_real_user, g_real_pipe, "STEAMREMOTESTORAGE_INTERFACE_VERSION013");
 
     if (!g_real_suser || !g_real_sstats || !g_real_sapps) {
         real_steam_disconnect_locked(BAYO_STEAM_STATE_INIT_FAILED);
@@ -725,8 +753,11 @@ static bool real_steam_connect_locked(void) {
     real_steam_reconcile_ledger_locked();
 
     uint32_t num_ach = ((fn_st_GetNumAchievements)sc_vfn(g_real_sstats, 0x70))(g_real_sstats);
-    fprintf(stderr, "[steam] Connected to native macOS Steam as \"%s\" (%016llx), AppID=460790, achievements=%u\n",
-            g_real_persona, (unsigned long long)g_real_steam_id, num_ach);
+    bool cl_acct = g_real_sstorage ? ((fn_srs_GetBool)sc_vfn(g_real_sstorage, 0xA8))(g_real_sstorage) : false;
+    bool cl_app  = g_real_sstorage ? ((fn_srs_GetBool)sc_vfn(g_real_sstorage, 0xB0))(g_real_sstorage) : false;
+    fprintf(stderr, "[steam] Connected to native macOS Steam as \"%s\" (%016llx), AppID=460790, achievements=%u, cloud=%s (acct=%s app=%s)\n",
+            g_real_persona, (unsigned long long)g_real_steam_id, num_ach,
+            g_cloud_opt_in ? "OPT-IN" : "LOCAL", cl_acct ? "ON" : "OFF", cl_app ? "ON" : "OFF");
     return true;
 }
 
@@ -784,6 +815,26 @@ void bayo_steam_set_toasts_enabled(bool enabled) {
     pthread_mutex_unlock(&g_steam_mtx);
 }
 
+bool bayo_steam_get_cloud_enabled(void) {
+    pthread_mutex_lock(&g_steam_mtx);
+    bool v = g_cloud_opt_in;
+    pthread_mutex_unlock(&g_steam_mtx);
+    return v;
+}
+
+void bayo_steam_set_cloud_enabled_from_config(bool enabled) {
+    pthread_mutex_lock(&g_steam_mtx);
+    g_cloud_opt_in = enabled;
+    pthread_mutex_unlock(&g_steam_mtx);
+}
+
+void bayo_steam_set_cloud_enabled(bool enabled) {
+    pthread_mutex_lock(&g_steam_mtx);
+    g_cloud_opt_in = enabled;
+    fprintf(stderr, "[steam] Steam Cloud Saves %s\n", enabled ? "ENABLED (forwards ISteamRemoteStorage when connected)" : "DISABLED (local saves)");
+    pthread_mutex_unlock(&g_steam_mtx);
+}
+
 bool bayo_steam_reconnect(void) {
     pthread_mutex_lock(&g_steam_mtx);
     if (!g_opt_in) {
@@ -829,6 +880,12 @@ void bayo_steam_get_status(BayoSteamStatus *out) {
     out->total_achievements = BAYO_ACH_COUNT;
     out->save_id_mismatch = g_save_id_mismatch ? 1 : 0;
     out->save_steam_id = g_save_conflict_id;
+    out->cloud_opt_in = g_cloud_opt_in;
+    out->cloud_active = real_steam_cloud_active_locked();
+    out->cloud_acct_enabled = (real_steam_connected_locked() && g_real_sstorage)
+        ? ((fn_srs_GetBool)sc_vfn(g_real_sstorage, 0xA8))(g_real_sstorage) : false;
+    out->cloud_app_enabled = (real_steam_connected_locked() && g_real_sstorage)
+        ? ((fn_srs_GetBool)sc_vfn(g_real_sstorage, 0xB0))(g_real_sstorage) : false;
     snprintf(out->last_store_status, sizeof(out->last_store_status), "%s", g_last_store_status);
 
     int loc = 0, unsynced = 0;
@@ -1567,6 +1624,15 @@ static void srs_FileWrite(XCtx *c, void *u) {
     const void *buf = gptr(g_arg(c, 1));
     u32 sz = g_arg(c, 2);
     if (!fn || !buf) { ret_stdcall(c, 0, 12); return; }
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_cloud_active_locked()) {
+        bool ok = ((fn_srs_FileWrite)sc_vfn(g_real_sstorage, 0x00))(g_real_sstorage, fn, buf, (int32_t)sz);
+        pthread_mutex_unlock(&g_steam_mtx);
+        fprintf(stderr, "[steam] Cloud FileWrite(\"%s\", %u bytes) -> %s\n", fn, sz, ok ? "OK" : "FAIL");
+        ret_stdcall(c, ok ? 1u : 0u, 12);
+        return;
+    }
+    pthread_mutex_unlock(&g_steam_mtx);
     bool ok = atomic_write_save(fn, buf, sz);
     fprintf(stderr, "[steam] FileWrite(\"%s\", %u bytes) -> %s\n", fn, sz, ok ? "OK" : "FAIL");
     ret_stdcall(c, ok ? 1u : 0u, 12);
@@ -1577,6 +1643,15 @@ static void srs_FileRead(XCtx *c, void *u) {
     void *buf = gptr(g_arg(c, 1));
     u32 sz = g_arg(c, 2);
     if (!fn || !buf) { ret_stdcall(c, 0, 12); return; }
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_cloud_active_locked()) {
+        int32_t r = ((fn_srs_FileRead)sc_vfn(g_real_sstorage, 0x08))(g_real_sstorage, fn, buf, (int32_t)sz);
+        pthread_mutex_unlock(&g_steam_mtx);
+        fprintf(stderr, "[steam] Cloud FileRead(\"%s\", %u) -> %d bytes\n", fn, sz, r);
+        ret_stdcall(c, (u32)r, 12);
+        return;
+    }
+    pthread_mutex_unlock(&g_steam_mtx);
     char p[1024]; snprintf(p, sizeof(p), "%s/%s", g_save_dir, fn);
     FILE *f = fopen(p, "rb");
     if (!f) { ret_stdcall(c, 0, 12); return; }
@@ -1590,6 +1665,16 @@ static void srs_FileWriteAsync(XCtx *c, void *u) {
     const void *buf = gptr(g_arg(c, 1));
     u32 sz = g_arg(c, 2);
     if (!fn || !buf) { c->edx = 0; ret_stdcall(c, 0, 12); return; }
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_cloud_active_locked()) {
+        u64 h = ((fn_srs_FileWriteAsync)sc_vfn(g_real_sstorage, 0x10))(g_real_sstorage, fn, buf, sz);
+        pthread_mutex_unlock(&g_steam_mtx);
+        fprintf(stderr, "[steam] Cloud FileWriteAsync(\"%s\", %u bytes) -> call=0x%llx\n", fn, sz, (unsigned long long)h);
+        c->edx = (u32)(h >> 32);
+        ret_stdcall(c, (u32)h, 12);
+        return;
+    }
+    pthread_mutex_unlock(&g_steam_mtx);
     bool ok = atomic_write_save(fn, buf, sz);
     fprintf(stderr, "[steam] FileWriteAsync(\"%s\", %u bytes) -> %s\n", fn, sz, ok ? "OK" : "FAIL");
     pthread_mutex_lock(&g_steam_mtx);
@@ -1615,6 +1700,17 @@ static void srs_FileReadAsync(XCtx *c, void *u) {
     u32 off = g_arg(c, 1);
     u32 sz  = g_arg(c, 2);
     if (!fn) { c->edx = 0; ret_stdcall(c, 0, 12); return; }
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_cloud_active_locked()) {
+        u64 h = ((fn_srs_FileReadAsync)sc_vfn(g_real_sstorage, 0x18))(g_real_sstorage, fn, off, sz);
+        pthread_mutex_unlock(&g_steam_mtx);
+        fprintf(stderr, "[steam] Cloud FileReadAsync(\"%s\", off=%u, sz=%u) -> call=0x%llx\n",
+                fn, off, sz, (unsigned long long)h);
+        c->edx = (u32)(h >> 32);
+        ret_stdcall(c, (u32)h, 12);
+        return;
+    }
+    pthread_mutex_unlock(&g_steam_mtx);
     char p[1024]; snprintf(p, sizeof(p), "%s/%s", g_save_dir, fn);
     FILE *f = fopen(p, "rb");
     u8 *rbuf = NULL;
@@ -1659,6 +1755,12 @@ static void srs_FileReadAsyncComplete(XCtx *c, void *u) {
     u32 want = g_arg(c, 3);
     bool ok = false;
     pthread_mutex_lock(&g_steam_mtx);
+    if (!(h & 0x4000000000000000ull) && real_steam_connected_locked() && g_real_sstorage && dst) {
+        ok = ((fn_srs_FileReadAsyncComplete)sc_vfn(g_real_sstorage, 0x20))(g_real_sstorage, h, dst, want);
+        pthread_mutex_unlock(&g_steam_mtx);
+        ret_stdcall(c, ok ? 1u : 0u, 16);
+        return;
+    }
     for (int i = 0; i < g_async_call_cnt; i++) {
         if (g_async_calls[i].handle == h && g_async_calls[i].is_read) {
             u32 n = g_async_calls[i].cub_read < want ? g_async_calls[i].cub_read : want;
@@ -1673,10 +1775,29 @@ static void srs_FileReadAsyncComplete(XCtx *c, void *u) {
     pthread_mutex_unlock(&g_steam_mtx);
     ret_stdcall(c, ok ? 1u : 0u, 16);
 }
+static void srs_FileForget(XCtx *c, void *u) {
+    (void)u;
+    const char *fn = gstr(g_arg(c, 0));
+    bool ok = true;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (fn && real_steam_cloud_active_locked())
+        ok = ((fn_srs_FileBool)sc_vfn(g_real_sstorage, 0x28))(g_real_sstorage, fn);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, ok ? 1u : 0u, 4);
+}
 static void srs_FileDelete(XCtx *c, void *u) {
     (void)u;
     const char *fn = gstr(g_arg(c, 0));
     if (fn) {
+        pthread_mutex_lock(&g_steam_mtx);
+        if (real_steam_cloud_active_locked()) {
+            bool ok = ((fn_srs_FileBool)sc_vfn(g_real_sstorage, 0x30))(g_real_sstorage, fn);
+            pthread_mutex_unlock(&g_steam_mtx);
+            fprintf(stderr, "[steam] Cloud FileDelete(\"%s\") -> %s\n", fn, ok ? "OK" : "FAIL");
+            ret_stdcall(c, ok ? 1u : 0u, 4);
+            return;
+        }
+        pthread_mutex_unlock(&g_steam_mtx);
         char p[1024]; snprintf(p, sizeof(p), "%s/%s", g_save_dir, fn);
         bool ok = (unlink(p) == 0);
         fprintf(stderr, "[steam] FileDelete(\"%s\") -> %s\n", fn, ok ? "OK" : "FAIL");
@@ -1685,37 +1806,194 @@ static void srs_FileDelete(XCtx *c, void *u) {
     }
     ret_stdcall(c, 0, 4);
 }
+static void srs_FileShare(XCtx *c, void *u) {
+    (void)u;
+    const char *fn = gstr(g_arg(c, 0));
+    u64 h = 0;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (fn && real_steam_cloud_active_locked())
+        h = ((fn_srs_FileShare)sc_vfn(g_real_sstorage, 0x38))(g_real_sstorage, fn);
+    pthread_mutex_unlock(&g_steam_mtx);
+    c->edx = (u32)(h >> 32);
+    ret_stdcall(c, (u32)h, 4);
+}
+static void srs_SetSyncPlatforms(XCtx *c, void *u) {
+    (void)u;
+    const char *fn = gstr(g_arg(c, 0));
+    int32_t plats = (int32_t)g_arg(c, 1);
+    bool ok = true;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (fn && real_steam_cloud_active_locked())
+        ok = ((fn_srs_SetSyncPlatforms)sc_vfn(g_real_sstorage, 0x40))(g_real_sstorage, fn, plats);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, ok ? 1u : 0u, 8);
+}
 static void srs_FileExists(XCtx *c, void *u) {
     (void)u;
     const char *fn = gstr(g_arg(c, 0));
-    char p[1024]; struct stat st;
-    if (fn) { snprintf(p, sizeof(p), "%s/%s", g_save_dir, fn); if (stat(p, &st) == 0) { ret_stdcall(c, 1, 4); return; } }
+    if (fn) {
+        pthread_mutex_lock(&g_steam_mtx);
+        if (real_steam_cloud_active_locked()) {
+            bool ok = ((fn_srs_FileBool)sc_vfn(g_real_sstorage, 0x68))(g_real_sstorage, fn);
+            pthread_mutex_unlock(&g_steam_mtx);
+            ret_stdcall(c, ok ? 1u : 0u, 4);
+            return;
+        }
+        pthread_mutex_unlock(&g_steam_mtx);
+        char p[1024]; struct stat st;
+        snprintf(p, sizeof(p), "%s/%s", g_save_dir, fn);
+        if (stat(p, &st) == 0) { ret_stdcall(c, 1, 4); return; }
+    }
+    ret_stdcall(c, 0, 4);
+}
+static void srs_FilePersisted(XCtx *c, void *u) {
+    (void)u;
+    const char *fn = gstr(g_arg(c, 0));
+    if (fn) {
+        pthread_mutex_lock(&g_steam_mtx);
+        if (real_steam_cloud_active_locked()) {
+            bool ok = ((fn_srs_FileBool)sc_vfn(g_real_sstorage, 0x70))(g_real_sstorage, fn);
+            pthread_mutex_unlock(&g_steam_mtx);
+            ret_stdcall(c, ok ? 1u : 0u, 4);
+            return;
+        }
+        pthread_mutex_unlock(&g_steam_mtx);
+        char p[1024]; struct stat st;
+        snprintf(p, sizeof(p), "%s/%s", g_save_dir, fn);
+        if (stat(p, &st) == 0) { ret_stdcall(c, 1, 4); return; }
+    }
     ret_stdcall(c, 0, 4);
 }
 static void srs_GetFileSize(XCtx *c, void *u) {
     (void)u;
     const char *fn = gstr(g_arg(c, 0));
-    char p[1024]; struct stat st;
-    if (fn) { snprintf(p, sizeof(p), "%s/%s", g_save_dir, fn); if (stat(p, &st) == 0) { ret_stdcall(c, (u32)st.st_size, 4); return; } }
+    if (fn) {
+        pthread_mutex_lock(&g_steam_mtx);
+        if (real_steam_cloud_active_locked()) {
+            int32_t sz = ((fn_srs_GetFileSize)sc_vfn(g_real_sstorage, 0x78))(g_real_sstorage, fn);
+            pthread_mutex_unlock(&g_steam_mtx);
+            ret_stdcall(c, (u32)sz, 4);
+            return;
+        }
+        pthread_mutex_unlock(&g_steam_mtx);
+        char p[1024]; struct stat st;
+        snprintf(p, sizeof(p), "%s/%s", g_save_dir, fn);
+        if (stat(p, &st) == 0) { ret_stdcall(c, (u32)st.st_size, 4); return; }
+    }
     ret_stdcall(c, 0, 4);
 }
 static void srs_GetFileTimestamp(XCtx *c, void *u) {
     (void)u;
     const char *fn = gstr(g_arg(c, 0));
-    char p[1024]; struct stat st;
     u64 ts = 0;
-    if (fn) { snprintf(p, sizeof(p), "%s/%s", g_save_dir, fn); if (stat(p, &st) == 0) ts = (u64)st.st_mtime; }
+    if (fn) {
+        pthread_mutex_lock(&g_steam_mtx);
+        if (real_steam_cloud_active_locked()) {
+            ts = (u64)((fn_srs_GetFileTimestamp)sc_vfn(g_real_sstorage, 0x80))(g_real_sstorage, fn);
+            pthread_mutex_unlock(&g_steam_mtx);
+            c->edx = (u32)(ts >> 32);
+            ret_stdcall(c, (u32)ts, 4);
+            return;
+        }
+        pthread_mutex_unlock(&g_steam_mtx);
+        char p[1024]; struct stat st;
+        snprintf(p, sizeof(p), "%s/%s", g_save_dir, fn);
+        if (stat(p, &st) == 0) ts = (u64)st.st_mtime;
+    }
     c->edx = (u32)(ts >> 32);
     ret_stdcall(c, (u32)ts, 4);
 }
+static void srs_GetFileCount(XCtx *c, void *u) {
+    (void)u;
+    int32_t cnt = 0;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_cloud_active_locked())
+        cnt = ((fn_srs_GetFileCount)sc_vfn(g_real_sstorage, 0x90))(g_real_sstorage);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, (u32)cnt, 0);
+}
+static void srs_GetFileNameAndSize(XCtx *c, void *u) {
+    (void)u;
+    int32_t idx = (int32_t)g_arg(c, 0);
+    int32_t *psz = (int32_t *)gptr(g_arg(c, 1));
+    u32 res = 0;
+    pthread_mutex_lock(&g_steam_mtx);
+    const char *s = real_steam_cloud_active_locked()
+        ? ((fn_srs_GetFileNameAndSize)sc_vfn(g_real_sstorage, 0x98))(g_real_sstorage, idx, psz)
+        : NULL;
+    res = stats_copy_temp_str(s ? s : "");
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, res, 8);
+}
 static void srs_GetQuota(XCtx *c, void *u) {
     (void)u;
-    u32 ptot = g_arg(c, 0), pavail = g_arg(c, 1);
-    if (ptot)   M64(ptot)   = 100ull * 1024ull * 1024ull;
-    if (pavail) M64(pavail) =  99ull * 1024ull * 1024ull;
+    int32_t *ptot = (int32_t *)gptr(g_arg(c, 0));
+    int32_t *pavail = (int32_t *)gptr(g_arg(c, 1));
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_cloud_active_locked() && ptot && pavail) {
+        bool ok = ((fn_srs_GetQuota)sc_vfn(g_real_sstorage, 0xA0))(g_real_sstorage, ptot, pavail);
+        pthread_mutex_unlock(&g_steam_mtx);
+        ret_stdcall(c, ok ? 1u : 0u, 8);
+        return;
+    }
+    pthread_mutex_unlock(&g_steam_mtx);
+    if (ptot)   *ptot   = 100 * 1024 * 1024;
+    if (pavail) *pavail =  99 * 1024 * 1024;
     ret_stdcall(c, 1, 8);
 }
-static void srs_IsCloudEnabled(XCtx *c, void *u) { (void)u; ret_stdcall(c, 1, 0); }
+static void srs_IsCloudEnabledForAccount(XCtx *c, void *u) {
+    (void)u;
+    bool ok = true;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_cloud_active_locked())
+        ok = ((fn_srs_GetBool)sc_vfn(g_real_sstorage, 0xA8))(g_real_sstorage);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, ok ? 1u : 0u, 0);
+}
+static void srs_IsCloudEnabledForApp(XCtx *c, void *u) {
+    (void)u;
+    bool ok = true;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_cloud_active_locked())
+        ok = ((fn_srs_GetBool)sc_vfn(g_real_sstorage, 0xB0))(g_real_sstorage);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, ok ? 1u : 0u, 0);
+}
+static void srs_SetCloudEnabledForApp(XCtx *c, void *u) {
+    (void)u;
+    bool en = g_arg(c, 0) != 0;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_cloud_active_locked())
+        ((fn_srs_SetCloudEnabledForApp)sc_vfn(g_real_sstorage, 0xB8))(g_real_sstorage, en);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, 0, 4);
+}
+static void srs_UGCDownload(XCtx *c, void *u) {
+    (void)u;
+    u64 h = g_arg64(c, 0);
+    u32 prio = g_arg(c, 2);
+    u64 r = 0;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_cloud_active_locked())
+        r = ((fn_srs_UGCDownload)sc_vfn(g_real_sstorage, 0xC0))(g_real_sstorage, h, prio);
+    pthread_mutex_unlock(&g_steam_mtx);
+    c->edx = (u32)(r >> 32);
+    ret_stdcall(c, (u32)r, 12);
+}
+static void srs_UGCRead(XCtx *c, void *u) {
+    (void)u;
+    u64 h = g_arg64(c, 0);
+    void *dst = gptr(g_arg(c, 2));
+    int32_t sz = (int32_t)g_arg(c, 3);
+    u32 off = g_arg(c, 4);
+    int32_t act = (int32_t)g_arg(c, 5);
+    int32_t r = 0;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_cloud_active_locked() && dst)
+        r = ((fn_srs_UGCRead)sc_vfn(g_real_sstorage, 0xD8))(g_real_sstorage, h, dst, sz, off, act);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, (u32)r, 24);
+}
 
 /* Specific SteamClient017 interface factory */
 static u32 g_iface_user = 0, g_iface_friends = 0, g_iface_utils = 0;
@@ -2357,7 +2635,7 @@ static void init_steam_ifaces(void) {
         u32 v = bayo_create_com_vtable(vt, 32, NULL, "ISteamApps");
         g_iface_apps = bayo_alloc_com(16); M32(g_iface_apps) = v;
     }
-    /* SteamRemoteStorage014 (ALWAYS local) */
+    /* SteamRemoteStorage013 (local by default; forwards to Steam Cloud when opted in & connected) */
     {
         BayoComFn vt[48]; for (int i = 0; i < 48; i++) vt[i] = st_ret0_0;
         vt[0]  = srs_FileWrite;
@@ -2365,25 +2643,29 @@ static void init_steam_ifaces(void) {
         vt[2]  = srs_FileWriteAsync;
         vt[3]  = srs_FileReadAsync;
         vt[4]  = srs_FileReadAsyncComplete;
-        vt[5]  = st_ret1_4;
+        vt[5]  = srs_FileForget;
         vt[6]  = srs_FileDelete;
-        vt[7]  = st_ret0_64_4;
-        vt[8]  = st_ret0_8;
+        vt[7]  = srs_FileShare;
+        vt[8]  = srs_SetSyncPlatforms;
         vt[9]  = st_ret0_64_4;
         vt[10] = st_ret0_16;
         vt[11] = st_ret0_8;
         vt[12] = st_ret0_8;
         vt[13] = srs_FileExists;
-        vt[14] = srs_FileExists;
+        vt[14] = srs_FilePersisted;
         vt[15] = srs_GetFileSize;
         vt[16] = srs_GetFileTimestamp;
         vt[17] = st_ret0_4;
-        vt[18] = st_ret0_0;
-        vt[19] = st_ret0_8;
+        vt[18] = srs_GetFileCount;
+        vt[19] = srs_GetFileNameAndSize;
         vt[20] = srs_GetQuota;
-        vt[21] = srs_IsCloudEnabled;
-        vt[22] = srs_IsCloudEnabled;
-        vt[23] = st_ret0_4;
+        vt[21] = srs_IsCloudEnabledForAccount;
+        vt[22] = srs_IsCloudEnabledForApp;
+        vt[23] = srs_SetCloudEnabledForApp;
+        vt[24] = srs_UGCDownload;
+        vt[25] = st_ret0_16;
+        vt[26] = st_ret0_24;
+        vt[27] = srs_UGCRead;
         u32 v = bayo_create_com_vtable(vt, 48, NULL, "ISteamRemoteStorage");
         g_iface_rs = bayo_alloc_com(16); M32(g_iface_rs) = v;
     }
