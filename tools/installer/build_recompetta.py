@@ -159,16 +159,59 @@ def write_info_plist(plist_path: str) -> None:
         plistlib.dump(info, f)
 
 
+def clone_or_copy(src: str, dst: str) -> None:
+    """Copy a file or directory using APFS copy-on-write clone when on the same
+    volume (instant, 0 extra bytes), falling back to ditto across volumes."""
+    if os.path.exists(dst):
+        if os.path.isdir(dst) and not os.path.islink(dst):
+            shutil.rmtree(dst)
+        else:
+            os.unlink(dst)
+    rc = subprocess.call(["/bin/cp", "-cR", src, dst], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if rc == 0:
+        return
+    if os.path.exists(dst):
+        if os.path.isdir(dst) and not os.path.islink(dst):
+            shutil.rmtree(dst)
+        else:
+            os.unlink(dst)
+    run_step(["ditto", src, dst])
+
+
+def path_is_inside(child: str, parent: str) -> bool:
+    try:
+        c = os.path.realpath(child)
+        p = os.path.realpath(parent)
+        return os.path.commonpath([c, p]) == p
+    except ValueError:
+        return False
+
+
+def bundle_game_dir_into_app(game_dir: str, res_out: str) -> str:
+    game_out = os.path.join(res_out, "GameFile")
+    os.makedirs(game_out, exist_ok=True)
+    for name in sorted(os.listdir(game_dir)):
+        if name.startswith(".") or name.endswith(".app"):
+            continue
+        src = os.path.join(game_dir, name)
+        dst = os.path.join(game_out, name)
+        clone_or_copy(src, dst)
+    if not os.path.isfile(os.path.join(game_out, "Bayonetta.exe")) or not os.path.isfile(os.path.join(game_out, "data", "data13.cpk")):
+        raise RuntimeError("Bundled GameFile verification failed inside staged Recompetta.app.")
+    return game_out
+
+
 def install_bundle(stage_app: str, dest_app: str) -> None:
     dest_app = os.path.abspath(dest_app)
     dest_parent = os.path.dirname(dest_app)
-    os.makedirs(dest_parent, exist_ok=True) if os.access(os.path.dirname(dest_parent) or "/", os.W_OK) else None
+    if not os.path.isdir(dest_parent) and os.access(os.path.dirname(dest_parent) or "/", os.W_OK):
+        os.makedirs(dest_parent, exist_ok=True)
 
     if os.path.isdir(dest_parent) and os.access(dest_parent, os.W_OK):
         tmp_dest = os.path.join(dest_parent, f".Recompetta.installing.{os.getpid()}.app")
         if os.path.exists(tmp_dest):
             shutil.rmtree(tmp_dest)
-        run_step(["ditto", stage_app, tmp_dest])
+        clone_or_copy(stage_app, tmp_dest)
         if os.path.exists(dest_app):
             shutil.rmtree(dest_app)
         os.rename(tmp_dest, dest_app)
@@ -178,12 +221,17 @@ def install_bundle(stage_app: str, dest_app: str) -> None:
         return
 
     # Destination (such as /Applications on a non-admin account) requires admin privileges.
-    # Ask macOS via osascript so the user gets the native Touch ID / password prompt.
+    # Copy to a sibling temp name first so existing dest_app is never deleted until the copy succeeds.
     log(f"Requesting administrator permission to install to {dest_app}...")
+    tmp_dest = os.path.join(dest_parent, f".Recompetta.installing.{os.getpid()}.app")
+    q_stage = shlex.quote(stage_app)
+    q_tmp = shlex.quote(tmp_dest)
+    q_dest = shlex.quote(dest_app)
     sh_cmd = (
-        f"rm -rf {shlex.quote(dest_app)} && "
-        f"ditto {shlex.quote(stage_app)} {shlex.quote(dest_app)} && "
-        f"(xattr -dr com.apple.quarantine {shlex.quote(dest_app)} || true)"
+        f"rm -rf {q_tmp} && "
+        f"(/bin/cp -cR {q_stage} {q_tmp} 2>/dev/null || (rm -rf {q_tmp} && ditto {q_stage} {q_tmp})) && "
+        f"rm -rf {q_dest} && mv {q_tmp} {q_dest} && "
+        f"(xattr -dr com.apple.quarantine {q_dest} || true)"
     )
     applescript = f'do shell script "{sh_cmd.replace(chr(92), chr(92)*2).replace(chr(34), chr(92)+chr(34))}" with administrator privileges'
     rc = subprocess.call(["osascript", "-e", applescript])
@@ -204,7 +252,7 @@ def save_game_dir_config(game_dir: str) -> None:
     log(f"Saved game directory preference to {cfg}")
 
 
-def build_all(game_dir: str, dest_app: str, res_dir: str, save_cfg: bool, keep_work: bool) -> None:
+def build_all(game_dir: str, dest_app: str, res_dir: str, bundle_game: bool, save_cfg: bool, keep_work: bool) -> None:
     t0 = time.time()
     game_dir = os.path.abspath(game_dir)
     res_dir = os.path.abspath(res_dir)
@@ -212,6 +260,12 @@ def build_all(game_dir: str, dest_app: str, res_dir: str, save_cfg: bool, keep_w
 
     emit_progress(2, "Validating Bayonetta game files...")
     validate_game_dir(game_dir)
+
+    # Upgrade safety: if the source game files live inside the destination app
+    # we are about to replace, always preserve them inside the rebuilt bundle.
+    if os.path.exists(dest_app) and path_is_inside(game_dir, dest_app) and not bundle_game:
+        log("Source GameFile lives inside existing destination Recompetta.app; preserving bundled game files.")
+        bundle_game = True
 
     emit_progress(4, "Checking Apple Silicon build toolchain...")
     tc = find_toolchain()
@@ -430,15 +484,25 @@ def build_all(game_dir: str, dest_app: str, res_dir: str, save_cfg: bool, keep_w
         if os.path.isfile(icns_src):
             shutil.copy2(icns_src, os.path.join(res_out, "Recompetta.icns"))
 
+        if bundle_game:
+            emit_progress(94, "Bundling Bayonetta game files into Recompetta.app...")
+            t_clone = time.time()
+            bundle_game_dir_into_app(game_dir, res_out)
+            log(f"Bundled GameFile into staged app in {time.time() - t_clone:.1f}s")
+
         write_info_plist(os.path.join(stage_app, "Contents", "Info.plist"))
+        emit_progress(95, "Signing Recompetta.app...")
+        t_sign = time.time()
         run_step([tc["codesign"], "--force", "--deep", "--sign", "-", stage_app])
+        log(f"Signed Recompetta.app in {time.time() - t_sign:.1f}s")
 
         # Step 9: Install to destination
         emit_progress(97, f"Installing to {dest_app}...")
         install_bundle(stage_app, dest_app)
 
         if save_cfg:
-            save_game_dir_config(game_dir)
+            final_game_dir = os.path.join(dest_app, "Contents", "Resources", "GameFile") if bundle_game else game_dir
+            save_game_dir_config(final_game_dir)
 
         elapsed = time.time() - t0
         log(f"Build complete in {elapsed:.1f}s -> {dest_app}")
@@ -455,6 +519,10 @@ def main() -> int:
     ap.add_argument("--game-dir", required=True, help="Directory containing Bayonetta.exe and data/")
     ap.add_argument("--dest-app", required=True, help="Destination path for Recompetta.app (e.g. /Applications/Recompetta.app)")
     ap.add_argument("--resources-dir", required=True, help="Path to Recompetta Installer.app/Contents/Resources")
+    ap.add_argument("--bundle-game-files", dest="bundle_game_files", action="store_true", default=True,
+                    help="Copy/clone Bayonetta game files into Recompetta.app/Contents/Resources/GameFile (default)")
+    ap.add_argument("--no-bundle-game-files", dest="bundle_game_files", action="store_false",
+                    help="Keep game files external instead of bundling them into Recompetta.app")
     ap.add_argument("--no-save-game-dir", action="store_true", help="Do not overwrite ~/Library/Application Support/Bayonetta/game_dir.txt")
     ap.add_argument("--keep-work", action="store_true", help="Keep temporary build directory for debugging")
     args = ap.parse_args()
@@ -464,6 +532,7 @@ def main() -> int:
             game_dir=args.game_dir,
             dest_app=args.dest_app,
             res_dir=args.resources_dir,
+            bundle_game=args.bundle_game_files,
             save_cfg=not args.no_save_game_dir,
             keep_work=args.keep_work,
         )

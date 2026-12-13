@@ -73,8 +73,16 @@ static bool try_game_dir(const char *dir) {
 }
 
 static bool resolve_game_dir(void) {
+    /* 1. Self-contained bundle: Contents/Resources/GameFile inside Recompetta.app */
+    NSString *res_dir = [[NSBundle mainBundle] resourcePath];
+    if (res_dir) {
+        NSString *bundled = [res_dir stringByAppendingPathComponent:@"GameFile"];
+        if (try_game_dir(bundled.UTF8String)) return true;
+    }
+    /* 2. Remembered external folder */
     char cfg[1200];
     if (read_game_dir_config(cfg, sizeof(cfg)) && try_game_dir(cfg)) return true;
+    /* 3. Adjacent GameFile folder next to Recompetta.app or in cwd */
     NSString *bundle_parent = [[[NSBundle mainBundle] bundlePath] stringByDeletingLastPathComponent];
     NSString *cand_bundle = [bundle_parent stringByAppendingPathComponent:@"GameFile"];
     if (try_game_dir(cand_bundle.UTF8String)) return true;

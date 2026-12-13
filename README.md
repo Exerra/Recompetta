@@ -37,12 +37,16 @@ requiring Homebrew, CMake, Ninja, or Odin.
 3. **Game files:** drag your Bayonetta folder (`Bayonetta.exe` + `data/`) onto the window or
    click **Choose Folder…** (the installer also auto-detects existing Steam / CrossOver /
    Whisky / `GameFile` installs).
-4. **Install location:** choose either **Install automatically in Applications**
-   (`/Applications/Recompetta.app`) or **Save to a folder** (so you can drag `Recompetta.app`
-   into `/Applications` yourself), then click **Build & Install Recompetta**.
-5. **Saves, settings and logs:** `~/Library/Application Support/Bayonetta/`
-   (game folder path is saved to `game_dir.txt`; relaunch with `--setup` to pick a different
-   folder; crash/debug output is mirrored to `bayo.log`).
+4. **Install location & self-contained option:** choose either **Install automatically in
+   Applications** (`/Applications/Recompetta.app`) or **Save to a folder** (so you can drag
+   `Recompetta.app` into `/Applications` yourself). Leave **Copy game files into
+   Recompetta.app** checked (uses instant APFS cloning on the same drive) to create a single
+   self-contained app so you can delete your original `GameFile` folder afterward.
+5. **Upgrading:** to update to a newer release later, just run the new
+   `Recompetta Installer.app` — it auto-detects your existing `/Applications/Recompetta.app`
+   and preserves its bundled game files automatically.
+6. **Saves, settings and logs:** `~/Library/Application Support/Bayonetta/`
+   (crash/debug output is mirrored to `bayo.log`).
 
 ### Building a Release Installer package (for maintainers)
 

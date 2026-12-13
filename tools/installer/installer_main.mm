@@ -81,7 +81,12 @@ static NSString *autodetect_game_dir(void) {
     NSString *home = NSHomeDirectory();
     NSMutableArray<NSString *> *candidates = [NSMutableArray array];
 
-    /* 1. Previously remembered game_dir.txt */
+    /* 1. Existing self-contained Recompetta.app installs (makes upgrading 1-click
+     *    even if the user deleted their original GameFile download!) */
+    [candidates addObject:@"/Applications/Recompetta.app/Contents/Resources/GameFile"];
+    [candidates addObject:[home stringByAppendingPathComponent:@"Applications/Recompetta.app/Contents/Resources/GameFile"]];
+
+    /* 2. Previously remembered game_dir.txt */
     NSString *cfg = [home stringByAppendingPathComponent:@"Library/Application Support/Bayonetta/game_dir.txt"];
     NSString *saved = [NSString stringWithContentsOfFile:cfg encoding:NSUTF8StringEncoding error:nil];
     if (saved) {
@@ -89,14 +94,14 @@ static NSString *autodetect_game_dir(void) {
         if (saved.length > 0) [candidates addObject:saved];
     }
 
-    /* 2. Next to the Installer.app (e.g., GameFile beside it) */
+    /* 3. Next to the Installer.app (e.g., GameFile beside it) */
     NSString *bundleParent = [[[NSBundle mainBundle] bundlePath] stringByDeletingLastPathComponent];
     if (bundleParent) {
         [candidates addObject:[bundleParent stringByAppendingPathComponent:@"GameFile"]];
         [candidates addObject:[bundleParent stringByAppendingPathComponent:@"Bayonetta"]];
     }
 
-    /* 3. Common user folders & Wine/CrossOver/Whisky/Steam paths */
+    /* 4. Common user folders & Wine/CrossOver/Whisky/Steam paths */
     [candidates addObject:[home stringByAppendingPathComponent:@"Desktop/GameFile"]];
     [candidates addObject:[home stringByAppendingPathComponent:@"Downloads/GameFile"]];
     [candidates addObject:[home stringByAppendingPathComponent:@"Library/Application Support/Steam/steamapps/common/Bayonetta"]];
@@ -119,6 +124,15 @@ static NSString *autodetect_game_dir(void) {
         if (is_valid_game_dir(c, nil)) return c;
     }
     return nil;
+}
+
+static BOOL path_is_inside_app(NSString *child, NSString *appPath) {
+    if (!child || !appPath || child.length == 0 || appPath.length == 0) return NO;
+    NSString *c = [child stringByStandardizingPath];
+    NSString *p = [appPath stringByStandardizingPath];
+    if ([c isEqualToString:p]) return YES;
+    NSString *prefix = [p hasSuffix:@"/"] ? p : [p stringByAppendingString:@"/"];
+    return [c hasPrefix:prefix];
 }
 
 /* Custom drop-enabled content view so users can drag GameFile directly onto the window */
@@ -170,6 +184,8 @@ static NSString *autodetect_game_dir(void) {
 @property (nonatomic, strong) NSButton *destCustomRadio;
 @property (nonatomic, strong) NSTextField *destCustomField;
 @property (nonatomic, strong) NSButton *chooseDestBtn;
+@property (nonatomic, strong) NSButton *bundleGameCheck;
+@property (nonatomic, strong) NSTextField *bundleGameHint;
 
 @property (nonatomic, strong) NSBox *dividerBox;
 
@@ -231,7 +247,8 @@ static NSString *autodetect_game_dir(void) {
     contentH += 18.0 + 6.0 + 26.0 + 5.0 + 16.0; /* Section 1: title, field/btn, status */
     contentH += 20.0; /* gap */
     contentH += 18.0 + 8.0 + 20.0 + 6.0 + 20.0 + 8.0 + 26.0; /* Section 2: title, 2 radios, custom path row */
-    contentH += 20.0; /* divider gap */
+    contentH += 14.0 + 20.0 + 4.0 + 16.0; /* self-contained checkbox + hint */
+    contentH += 18.0; /* divider gap */
     contentH += 1.0 + 16.0; /* horizontal separator + gap */
     contentH += 16.0 + 8.0 + 18.0; /* Section 3: progress bar + status/log toggle row */
     if (self.detailsVisible) {
@@ -293,7 +310,13 @@ static NSString *autodetect_game_dir(void) {
     const CGFloat chooseW = 104.0;
     self.destCustomField.frame = NSMakeRect(pad + 22.0, y - 25.0, innerW - 22.0 - chooseW - 10.0, 24.0);
     self.chooseDestBtn.frame = NSMakeRect(pad + innerW - chooseW, y - 27.0, chooseW, 28.0);
-    y -= 26.0 + 20.0;
+    y -= 26.0 + 14.0;
+
+    self.bundleGameCheck.frame = NSMakeRect(pad + 2.0, y - 20.0, innerW - 2.0, 20.0);
+    y -= 20.0 + 4.0;
+
+    self.bundleGameHint.frame = NSMakeRect(pad + 22.0, y - 16.0, innerW - 22.0, 16.0);
+    y -= 16.0 + 18.0;
 
     /* Divider */
     self.dividerBox.frame = NSMakeRect(pad, y - 1.0, innerW, 1.0);
@@ -437,6 +460,18 @@ static NSString *autodetect_game_dir(void) {
     self.chooseDestBtn.bezelStyle = NSBezelStyleRounded;
     [root addSubview:self.chooseDestBtn];
 
+    self.bundleGameCheck = [NSButton checkboxWithTitle:@"Copy game files into Recompetta.app (self-contained, safe to delete original folder)"
+                                                target:self
+                                                action:@selector(onBundleCheckChanged:)];
+    self.bundleGameCheck.state = NSControlStateValueOn;
+    [root addSubview:self.bundleGameCheck];
+
+    self.bundleGameHint = [self makeLabel:@""
+                                     font:[NSFont systemFontOfSize:11]
+                                    color:[NSColor secondaryLabelColor]
+                                     wrap:NO];
+    [root addSubview:self.bundleGameHint];
+
     /* ---- Divider ---- */
     self.dividerBox = [[NSBox alloc] initWithFrame:NSZeroRect];
     self.dividerBox.boxType = NSBoxSeparator;
@@ -520,9 +555,15 @@ static NSString *autodetect_game_dir(void) {
 
 - (void)acceptGamePath:(NSString *)path {
     if (!path || path.length == 0) return;
-    BOOL isDir = NO;
-    if ([[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&isDir] && !isDir) {
-        path = [path stringByDeletingLastPathComponent];
+    /* Allow dropping or selecting an existing self-contained Recompetta.app to upgrade it */
+    NSString *bundledInside = [path stringByAppendingPathComponent:@"Contents/Resources/GameFile"];
+    if (is_valid_game_dir(bundledInside, nil)) {
+        path = bundledInside;
+    } else {
+        BOOL isDir = NO;
+        if ([[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&isDir] && !isDir) {
+            path = [path stringByDeletingLastPathComponent];
+        }
     }
     self.selectedGameDir = path;
     self.gameDirField.stringValue = path;
@@ -541,13 +582,22 @@ static NSString *autodetect_game_dir(void) {
 
     NSString *reason = nil;
     BOOL gameOK = is_valid_game_dir(self.selectedGameDir, &reason);
-    self.gameDirStatus.stringValue = reason ? reason : @"";
-    if (gameOK) {
+    NSString *destApp = [self currentDestAppPath];
+    BOOL upgradingInPlace = gameOK && path_is_inside_app(self.selectedGameDir, destApp);
+    BOOL destExists = [[NSFileManager defaultManager] fileExistsAtPath:destApp];
+
+    if (upgradingInPlace) {
+        self.gameDirStatus.stringValue = @"Using game files inside existing Recompetta.app (ready to upgrade).";
         self.gameDirStatus.textColor = [NSColor systemGreenColor];
-    } else if (self.selectedGameDir.length > 0) {
-        self.gameDirStatus.textColor = [NSColor systemRedColor];
     } else {
-        self.gameDirStatus.textColor = [NSColor secondaryLabelColor];
+        self.gameDirStatus.stringValue = reason ? reason : @"";
+        if (gameOK) {
+            self.gameDirStatus.textColor = [NSColor systemGreenColor];
+        } else if (self.selectedGameDir.length > 0) {
+            self.gameDirStatus.textColor = [NSColor systemRedColor];
+        } else {
+            self.gameDirStatus.textColor = [NSColor secondaryLabelColor];
+        }
     }
 
     BOOL customMode = (self.destCustomRadio.state == NSControlStateValueOn);
@@ -557,6 +607,19 @@ static NSString *autodetect_game_dir(void) {
     self.destCustomRadio.enabled = !self.isBuilding;
     self.chooseGameBtn.enabled = !self.isBuilding;
     self.destCustomField.stringValue = [self.customDestFolder stringByAppendingPathComponent:@"Recompetta.app"];
+
+    if (upgradingInPlace) {
+        self.bundleGameCheck.state = NSControlStateValueOn;
+        self.bundleGameCheck.enabled = NO;
+        self.bundleGameHint.stringValue = @"Upgrading existing Recompetta.app — bundled game files will be preserved.";
+    } else {
+        self.bundleGameCheck.enabled = !self.isBuilding;
+        if (self.bundleGameCheck.state == NSControlStateValueOn) {
+            self.bundleGameHint.stringValue = @"Uses instant APFS cloning on the same drive (~0 extra disk space).";
+        } else {
+            self.bundleGameHint.stringValue = @"Recompetta.app will reference your folder externally (keep that folder in place).";
+        }
+    }
 
     if (self.isBuilding) {
         self.primaryBtn.title = @"Cancel";
@@ -569,12 +632,21 @@ static NSString *autodetect_game_dir(void) {
         self.launchBtn.hidden = NO;
         self.revealBtn.hidden = NO;
     } else {
-        self.primaryBtn.title = customMode ? @"Build Recompetta.app" : @"Build & Install Recompetta";
+        if (destExists) {
+            self.primaryBtn.title = @"Update Recompetta";
+        } else {
+            self.primaryBtn.title = customMode ? @"Build Recompetta.app" : @"Build & Install Recompetta";
+        }
         self.primaryBtn.enabled = (self.cltReady && gameOK);
         self.primaryBtn.hidden = NO;
         self.launchBtn.hidden = YES;
         self.revealBtn.hidden = YES;
     }
+}
+
+- (void)onBundleCheckChanged:(id)sender {
+    self.builtAppPath = nil;
+    [self updateUIState];
 }
 
 - (void)onDestModeChanged:(id)sender {
@@ -682,6 +754,7 @@ static NSString *autodetect_game_dir(void) {
     self.logTextView.string = @"";
     [self updateUIState];
 
+    BOOL bundleGame = (self.bundleGameCheck.state == NSControlStateValueOn);
     NSTask *task = [[NSTask alloc] init];
     task.executableURL = [NSURL fileURLWithPath:find_python3()];
     task.arguments = @[
@@ -689,6 +762,7 @@ static NSString *autodetect_game_dir(void) {
         @"--game-dir", self.selectedGameDir,
         @"--dest-app", destApp,
         @"--resources-dir", resDir,
+        bundleGame ? @"--bundle-game-files" : @"--no-bundle-game-files",
     ];
     NSPipe *pipe = [NSPipe pipe];
     task.standardOutput = pipe;

@@ -251,9 +251,17 @@ HOW TO INSTALL
 
 4. Choose whether to install Recompetta.app automatically into /Applications
    or save it to a folder of your choice (so you can drag it to Applications).
+   Leave "Copy game files into Recompetta.app" checked to build a single
+   self-contained app (uses instant APFS cloning on the same drive, so you can
+   safely delete your original GameFile folder afterward).
 
-5. Click "Build & Install Recompetta" (~30 seconds on Apple Silicon) and then
+5. Click "Build & Install Recompetta" (~1-2 minutes on Apple Silicon) and then
    click "Launch Recompetta"!
+
+UPDATING LATER
+--------------
+Download the newer Recompetta Installer.app and run it: it automatically finds
+your existing /Applications/Recompetta.app and preserves its bundled game files.
 
 Once Recompetta.app is built, you can delete Recompetta Installer.app.
 EOF
