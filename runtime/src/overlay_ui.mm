@@ -26,6 +26,7 @@
 #include "bayo_overlay.h"
 #include "bayo_dualsense.h"
 #include "bayo_steam.h"
+#include "bayo_fixes.h"
 
 /* External runtime accessors from input_sdl3.mm & win32_user.mm */
 extern SDL_Window *g_sdl_window;
@@ -53,9 +54,16 @@ constexpr int kCardH = 860;
 
 enum OverlayTab {
     TAB_GENERAL = 0,
-    TAB_CONTROLLER = 1,
-    TAB_STEAM = 2,
+    TAB_GRAPHICS = 1,
+    TAB_CONTROLLER = 2,
+    TAB_STEAM = 3,
     TAB_COUNT
+};
+
+enum GfxRowId {
+    GROW_DOF = 0,
+    GROW_SHADOW,
+    GFX_ROW_COUNT
 };
 
 enum GeneralRowId {
@@ -141,6 +149,7 @@ bool     g_prev_l1 = false, g_prev_r1 = false;
 
 static int current_row_count() {
     if (g_tab == TAB_GENERAL)    return (int)GENERAL_ROW_COUNT;
+    if (g_tab == TAB_GRAPHICS)   return (int)GFX_ROW_COUNT;
     if (g_tab == TAB_CONTROLLER) return (int)CTRL_ROW_COUNT;
     return (int)STEAM_ROW_COUNT;
 }
@@ -197,6 +206,29 @@ static void apply_fps_preset(int idx) {
 }
 
 static void row_adjust(int row, int dir) {
+    if (g_tab == TAB_GRAPHICS) {
+        switch (row) {
+            case GROW_DOF: {
+                int cur = bayo_fixes_get_dof_mode();
+                int nxt = (cur + dir + BAYO_DOF_COUNT) % BAYO_DOF_COUNT;
+                bayo_fixes_set_dof_mode(nxt);
+                bayo_config_save();
+                g_dirty = true;
+                break;
+            }
+            case GROW_SHADOW: {
+                int cur = bayo_fixes_get_shadow_filter();
+                int nxt = (cur + dir + BAYO_SHADOW_COUNT) % BAYO_SHADOW_COUNT;
+                bayo_fixes_set_shadow_filter(nxt);
+                bayo_config_save();
+                g_dirty = true;
+                break;
+            }
+            default: break;
+        }
+        return;
+    }
+
     if (g_tab == TAB_STEAM) {
         switch (row) {
             case SROW_ENABLE:
@@ -432,14 +464,15 @@ static void redraw_card_texture(id<MTLDevice> dev) {
     NSColor *warnCol   = [NSColor colorWithRed:0.98 green:0.72 blue:0.32 alpha:1.0];
 
     /* Header + Tab pills */
-    draw_text_ns(@"RECOMPETTA SETTINGS", CGRectMake(52, 36, 460, 42), titleFont, goldCol, NSTextAlignmentLeft);
+    draw_text_ns(@"RECOMPETTA SETTINGS", CGRectMake(52, 36, 400, 42), titleFont, goldCol, NSTextAlignmentLeft);
 
     CGRect tabRects[TAB_COUNT] = {
-        CGRectMake(548, 32, 162, 44),
-        CGRectMake(722, 32, 178, 44),
-        CGRectMake(912, 32, 160, 44),
+        CGRectMake(460, 32, 140, 44),
+        CGRectMake(612, 32, 144, 44),
+        CGRectMake(768, 32, 156, 44),
+        CGRectMake(936, 32, 136, 44),
     };
-    NSString *tabNames[TAB_COUNT] = { @"General", @"Controller", @"Steam" };
+    NSString *tabNames[TAB_COUNT] = { @"General", @"Graphics", @"Controller", @"Steam" };
     for (int t = 0; t < TAB_COUNT; t++) {
         bool active = (t == g_tab);
         if (active) {
@@ -561,6 +594,59 @@ static void redraw_card_texture(id<MTLDevice> dev) {
             @"Close this menu and return to Bayonetta. All changes are saved to recompetta.ini automatically.",
         };
         descStr = descs[(g_sel >= 0 && g_sel < GENERAL_ROW_COUNT) ? g_sel : 0];
+    } else if (g_tab == TAB_GRAPHICS) {
+        int dof = bayo_fixes_get_dof_mode();
+        int sh  = bayo_fixes_get_shadow_filter();
+
+        NSString *dofVal = [NSString stringWithUTF8String:bayo_fixes_dof_mode_name(dof)];
+        NSString *shVal  = [NSString stringWithUTF8String:bayo_fixes_shadow_filter_name(sh)];
+
+        NSString *labels[GFX_ROW_COUNT] = {
+            @"DoF / Bloom Resolution",
+            @"Shadow Filter Sharpness",
+        };
+        NSString *values[GFX_ROW_COUNT] = {
+            dofVal, shVal
+        };
+
+        const CGFloat rowStartY = 152;
+        const CGFloat rowH = 66;
+        const CGFloat rowGap = 10;
+
+        for (int r = 0; r < GFX_ROW_COUNT; r++) {
+            CGFloat y = rowStartY + r * (rowH + rowGap);
+            CGRect rr = CGRectMake(48, y, kCardW - 96, rowH);
+            bool sel = (r == g_sel);
+            if (sel) {
+                cg_fill_rounded_rect(ctx, rr, 12, 0.25, 0.17, 0.36, 0.78);
+                cg_stroke_rounded_rect(ctx, rr, 12, 2.0, 0.93, 0.79, 0.46, 0.95);
+                cg_fill_rounded_rect(ctx, CGRectMake(54, y + 10, 6, rowH - 20), 3, 0.95, 0.80, 0.44, 1.0);
+            } else {
+                cg_fill_rounded_rect(ctx, rr, 12, 0.10, 0.09, 0.16, 0.65);
+                cg_stroke_rounded_rect(ctx, rr, 12, 1.0, 1.0, 1.0, 1.0, 0.08);
+            }
+
+            draw_text_ns(labels[r], CGRectMake(78, y + 17, 480, 32),
+                         labelFont, sel ? goldCol : textCol, NSTextAlignmentLeft);
+
+            CGRect pill = CGRectMake(kCardW - 404, y + 10, 336, 46);
+            cg_fill_rounded_rect(ctx, pill, 10, sel ? 0.14 : 0.07, sel ? 0.10 : 0.06, sel ? 0.22 : 0.12, 0.92);
+            cg_stroke_rounded_rect(ctx, pill, 10, 1.2, 0.85, 0.70, 0.36, sel ? 0.75 : 0.25);
+
+            NSColor *vc = sel ? goldCol : textCol;
+            if (r == GROW_DOF && dof == BAYO_DOF_OFF) vc = offCol;
+            else if (r == GROW_SHADOW) vc = (sh == BAYO_SHADOW_SHARP) ? onCol : offCol;
+
+            NSString *valDisplay = [NSString stringWithFormat:@"‹   %@   ›", values[r]];
+            draw_text_ns(valDisplay, CGRectMake(pill.origin.x + 8, y + 17, pill.size.width - 16, 30),
+                         valFont, vc, NSTextAlignmentCenter);
+        }
+
+        NSString *descs[GFX_ROW_COUNT] = {
+            @"Scales Bayonetta's hardcoded 720p DoF/Bloom pyramid (320×176 → 32×16) up to 4× for crisp Retina/4K visuals, or Off to disable DoF.",
+            @"Sharp (2×) doubles the shadow blur filter render target resolution for cleaner shadow edges at high resolutions.",
+        };
+        descStr = descs[(g_sel >= 0 && g_sel < GFX_ROW_COUNT) ? g_sel : 0];
     } else if (g_tab == TAB_CONTROLLER) {
         /* Controller Diagnostics Banner */
         CGRect banner = CGRectMake(48, 146, kCardW - 96, 68);
@@ -900,6 +986,10 @@ extern "C" void bayo_config_load(void) {
             bayo_steam_set_enabled_from_config(atoi(v) != 0);
         } else if (strcmp(k, "achievement_toasts") == 0) {
             bayo_steam_set_toasts_enabled(atoi(v) != 0);
+        } else if (strcmp(k, "dof_scale") == 0) {
+            bayo_fixes_set_dof_mode(atoi(v));
+        } else if (strcmp(k, "shadow_filter") == 0) {
+            bayo_fixes_set_shadow_filter(atoi(v));
         }
     }
     fclose(f);
@@ -950,6 +1040,8 @@ extern "C" void bayo_config_save(void) {
     fprintf(f, "adaptive_triggers=%s\n", ts_s);
     fprintf(f, "steam_achievements=%d\n", bayo_steam_get_enabled() ? 1 : 0);
     fprintf(f, "achievement_toasts=%d\n", bayo_steam_get_toasts_enabled() ? 1 : 0);
+    fprintf(f, "dof_scale=%d\n", bayo_fixes_get_dof_mode());
+    fprintf(f, "shadow_filter=%d\n", bayo_fixes_get_shadow_filter());
     fclose(f);
     rename(tmp, path);
 }
@@ -1089,15 +1181,18 @@ bool bayo_overlay_handle_sdl_event(const SDL_Event *ev) {
             float cy = (my - g_card_win_y) * ((float)kCardH / g_card_win_h);
             bool inside = (cx >= 0 && cx <= kCardW && cy >= 0 && cy <= kCardH);
             if (inside && ev->type == SDL_EVENT_MOUSE_BUTTON_DOWN && ev->button.button == 1 && cy >= 32.0f && cy <= 76.0f) {
-                if (cx >= 548.0f && cx <= 710.0f) { switch_tab(TAB_GENERAL); return true; }
-                if (cx >= 722.0f && cx <= 900.0f) { switch_tab(TAB_CONTROLLER); return true; }
-                if (cx >= 912.0f && cx <= 1072.0f) { switch_tab(TAB_STEAM); return true; }
+                if (cx >= 460.0f && cx <= 600.0f)  { switch_tab(TAB_GENERAL); return true; }
+                if (cx >= 612.0f && cx <= 756.0f)  { switch_tab(TAB_GRAPHICS); return true; }
+                if (cx >= 768.0f && cx <= 924.0f)  { switch_tab(TAB_CONTROLLER); return true; }
+                if (cx >= 936.0f && cx <= 1072.0f) { switch_tab(TAB_STEAM); return true; }
             }
             if (inside && cx >= 48 && cx <= kCardW - 48) {
                 int rcnt = current_row_count();
-                float rowStartY = (g_tab == TAB_GENERAL) ? 154.0f : ((g_tab == TAB_CONTROLLER) ? 226.0f : 250.0f);
-                float rowH      = (g_tab == TAB_CONTROLLER) ? 58.0f : 74.0f;
-                float rowStride = (g_tab == TAB_CONTROLLER) ? 66.0f : 86.0f;
+                float rowStartY = (g_tab == TAB_GENERAL) ? 154.0f
+                                : ((g_tab == TAB_GRAPHICS) ? 152.0f
+                                : ((g_tab == TAB_CONTROLLER) ? 226.0f : 250.0f));
+                float rowH      = (g_tab == TAB_GRAPHICS) ? 66.0f : ((g_tab == TAB_CONTROLLER) ? 58.0f : 74.0f);
+                float rowStride = (g_tab == TAB_GRAPHICS) ? 76.0f : ((g_tab == TAB_CONTROLLER) ? 66.0f : 86.0f);
                 for (int r = 0; r < rcnt; r++) {
                     float ry = rowStartY + r * rowStride;
                     if (cy >= ry && cy <= ry + rowH) {

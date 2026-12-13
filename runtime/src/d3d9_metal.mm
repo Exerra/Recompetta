@@ -284,7 +284,10 @@ struct D3D9Surface {
 struct D3D9Texture {
     u32 guest_va;
     u32 w, h, levels, fmt, usage;
+    u32 rt_scale;
     bool is_cube;
+    bool is_dof_rt;
+    bool is_shadow_filter_rt;
     uint64_t content_hash;
     uint64_t icon_checked_hash;
     bool has_icon_override;
@@ -407,6 +410,7 @@ struct D3D9Device {
     std::unordered_map<u32, D3D9Shader*>   shaders;
     std::unordered_map<u32, D3D9Texture*>  textures;
     std::unordered_map<u32, D3D9Surface*>  surfaces;
+    std::vector<D3D9Texture*>              scaled_rt_textures;
 
     u64 frame_count;
     u64 draw_calls_frame;
@@ -951,6 +955,9 @@ static int g_force_ndc = 0;
 static int g_force_opaque = 0;
 
 static bool draw_hidden(D3D9Device *d) {
+    if (d->cur_rt[0] && d->cur_rt[0]->parent && d->cur_rt[0]->parent->is_dof_rt && bayo_fixes_is_dof_disabled()) {
+        return true;
+    }
     if (g_hide_name.empty() || !d->cur_vs || !d->cur_vs->debug_name) return false;
     if (g_force_white || g_force_ndc || g_force_opaque) return false;   /* debug modes draw it instead of hiding */
     return g_hide_name == d->cur_vs->debug_name;
@@ -1094,6 +1101,8 @@ static void dev_bind_draw_state(D3D9Device *d, u32 num_streams_used) {
         double s = 1.0;
         dev_backbuffer_fit(d, rt_w, rt_h, &s, &ox, &oy);
         sx = sy = s;
+    } else if (d->cur_rt[0] && d->cur_rt[0]->parent && d->cur_rt[0]->parent->rt_scale > 1) {
+        sx = sy = (double)d->cur_rt[0]->parent->rt_scale;
     }
     MTLViewport vp = {
         ox + (double)d->vp_x * sx, oy + (double)d->vp_y * sy,
@@ -1675,10 +1684,38 @@ static void cube_UnlockRect(XCtx *c, void *u) {
 static u32 g_vt_tex = 0, g_vt_cube = 0;
 static D3D9Texture *create_texture_obj(D3D9Device *d, u32 w, u32 h, u32 levels, u32 usage, u32 fmt, bool is_cube) {
     if (!w) w = 1; if (!h) h = 1;
+
+    /* Detect Bayonetta's hardcoded 720p DoF/Bloom pyramid RTs (320x176 -> 32x16) and shadow
+     * filter blur RTs (256x256 / 128x128 R32F/RGBA16F) and scale their backing Metal texture. */
+    bool is_dof_rt = false;
+    bool is_shadow_filter_rt = false;
+    u32 rt_scale = 1;
+    bool is_depth_fmt = (fmt == D3DFMT_D24S8 || fmt == D3DFMT_D24X8 || fmt == D3DFMT_D16);
+    if (!is_cube && (usage & 1u /* D3DUSAGE_RENDERTARGET */) && !is_depth_fmt) {
+        if ((w == 320 && h == 176) ||
+            (w == 160 && h == 80)  ||
+            (w == 80  && h == 48)  ||
+            (w == 48  && h == 32)  ||
+            (w == 32  && h == 16)) {
+            is_dof_rt = true;
+            u32 fb_h = d->bb_req_h ? d->bb_req_h : (u32)(g_win_height > 0 ? g_win_height : 720);
+            rt_scale = bayo_fixes_get_effective_dof_scale(fb_h);
+        } else if ((fmt == D3DFMT_R32F || fmt == D3DFMT_A16B16G16R16F) &&
+                   ((w == 256 && h == 256) || (w == 128 && h == 128))) {
+            is_shadow_filter_rt = true;
+            rt_scale = bayo_fixes_get_effective_shadow_scale();
+        }
+    }
+
+    u32 phys_w = w * rt_scale;
+    u32 phys_h = h * rt_scale;
     u32 max_lvls = 1;
-    for (u32 mw = w, mh = h; mw > 1 || mh > 1; mw = (mw > 1 ? mw >> 1 : 1), mh = (mh > 1 ? mh >> 1 : 1)) max_lvls++;
+    for (u32 mw = phys_w, mh = phys_h; mw > 1 || mh > 1; mw = (mw > 1 ? mw >> 1 : 1), mh = (mh > 1 ? mh >> 1 : 1)) max_lvls++;
     /* D3D9: DYNAMIC textures without AUTOGENMIPMAP have only 1 level (prevents uninitialized mip1 reads on VTF bone textures). */
     if (levels == 0 && (usage & 0x200u /* D3DUSAGE_DYNAMIC */) && !(usage & 0x400u /* D3DUSAGE_AUTOGENMIPMAP */)) {
+        levels = 1;
+    }
+    if (levels == 0 && (usage & 3u) && !(usage & 0x400u)) {
         levels = 1;
     }
     if (levels == 0 || levels > max_lvls) levels = max_lvls;
@@ -1686,8 +1723,8 @@ static D3D9Texture *create_texture_obj(D3D9Device *d, u32 w, u32 h, u32 levels, 
     MTLTextureDescriptor *td = [MTLTextureDescriptor new];
     td.textureType = is_cube ? MTLTextureTypeCube : MTLTextureType2D;
     td.pixelFormat = d3d9_fmt_to_mtl(fmt);
-    td.width = w;
-    td.height = h;
+    td.width = phys_w;
+    td.height = phys_h;
     td.mipmapLevelCount = levels;
     td.storageMode = MTLStorageModeManaged;
     MTLTextureUsage mu = MTLTextureUsageShaderRead;
@@ -1697,9 +1734,15 @@ static D3D9Texture *create_texture_obj(D3D9Device *d, u32 w, u32 h, u32 levels, 
 
     D3D9Texture *t = new D3D9Texture{};
     t->w = w; t->h = h; t->levels = levels; t->fmt = fmt; t->usage = usage; t->is_cube = is_cube;
+    t->rt_scale = rt_scale;
+    t->is_dof_rt = is_dof_rt;
+    t->is_shadow_filter_rt = is_shadow_filter_rt;
     t->mtl = [d->dev newTextureWithDescriptor:td];
 
     std::lock_guard<std::mutex> lk(d->res_mtx);
+    if (is_dof_rt || is_shadow_filter_rt) {
+        d->scaled_rt_textures.push_back(t);
+    }
     u32 v = 0;
     if (is_cube) {
         if (!g_vt_cube) {
@@ -2064,6 +2107,42 @@ static void dev_log_frame_stats(D3D9Device *d, const char *tag) {
     }
 }
 
+static void dev_rebuild_scaled_rts_if_dirty(D3D9Device *d) {
+    if (!bayo_fixes_consume_rt_scale_dirty()) return;
+    u32 fb_h = d->bb_req_h ? d->bb_req_h : (u32)(g_win_height > 0 ? g_win_height : 720);
+    std::lock_guard<std::mutex> lk(d->res_mtx);
+    int rebuilt = 0;
+    for (D3D9Texture *t : d->scaled_rt_textures) {
+        if (!t || !t->mtl) continue;
+        u32 new_scale = t->is_dof_rt ? bayo_fixes_get_effective_dof_scale(fb_h)
+                                     : bayo_fixes_get_effective_shadow_scale();
+        if (new_scale == t->rt_scale) continue;
+        MTLTextureDescriptor *td = [MTLTextureDescriptor new];
+        td.textureType = t->mtl.textureType;
+        td.pixelFormat = t->mtl.pixelFormat;
+        td.width = t->w * new_scale;
+        td.height = t->h * new_scale;
+        td.mipmapLevelCount = t->levels;
+        td.storageMode = MTLStorageModePrivate;
+        td.usage = t->mtl.usage;
+        id<MTLTexture> new_mtl = [d->dev newTextureWithDescriptor:td];
+        if (!new_mtl) continue;
+        t->mtl = new_mtl;
+        t->rt_scale = new_scale;
+        for (int lvl = 0; lvl < 16; lvl++) {
+            for (int f = 0; f < 6; f++) {
+                if (t->surfaces[lvl][f]) t->surfaces[lvl][f]->mtl = new_mtl;
+            }
+        }
+        rebuilt++;
+    }
+    if (rebuilt > 0) {
+        d->pass_dirty = true;
+        fprintf(stderr, "[d3d9] Rebuilt %d scaled DoF/Shadow RT(s) (dof=%ux, shadow=%ux)\n",
+                rebuilt, bayo_fixes_get_effective_dof_scale(fb_h), bayo_fixes_get_effective_shadow_scale());
+    }
+}
+
 static void dev_Present(XCtx *c, void *u) {
     D3D9Device *d = (D3D9Device *)u;
     dev_end_encoder(d);
@@ -2107,6 +2186,7 @@ static void dev_Present(XCtx *c, void *u) {
     }
     bayo_hrr_pace_frame();
     bayo_fixes_on_present(c);
+    dev_rebuild_scaled_rts_if_dirty(d);
     bayo_steam_tick();
     dev_log_frame_stats(d, "Frame");
     d->draw_calls_frame = 0;
@@ -2133,6 +2213,7 @@ static void dev_PresentEx(XCtx *c, void *u) {
     g_bayo_frame_count = d->frame_count;
     bayo_hrr_pace_frame();
     bayo_fixes_on_present(c);
+    dev_rebuild_scaled_rts_if_dirty(d);
     bayo_steam_tick();
     dev_log_frame_stats(d, "PresentEx Frame");
     d->draw_calls_frame = 0;
@@ -3064,10 +3145,12 @@ static void dev_StretchRect(XCtx *c, void *u) {
                     u1 = (float)((ox + sr * s) / (double)sw);
                     v1 = (float)((oy + sb * s) / (double)sh);
                 } else if (srect_va && sw && sh) {
-                    u0 = (float)(s32)M32(srect_va + 0) / (float)sw;
-                    v0 = (float)(s32)M32(srect_va + 4) / (float)sh;
-                    u1 = (float)(s32)M32(srect_va + 8) / (float)sw;
-                    v1 = (float)(s32)M32(srect_va + 12) / (float)sh;
+                    u32 slw = (ss->w >> ss->level); if (!slw) slw = 1;
+                    u32 slh = (ss->h >> ss->level); if (!slh) slh = 1;
+                    u0 = (float)(s32)M32(srect_va + 0) / (float)slw;
+                    v0 = (float)(s32)M32(srect_va + 4) / (float)slh;
+                    u1 = (float)(s32)M32(srect_va + 8) / (float)slw;
+                    v1 = (float)(s32)M32(srect_va + 12) / (float)slh;
                 }
                 bool force_bb_clear = (sd->is_backbuffer && !use_tmp && !d->bb_cleared_this_frame);
                 MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -3089,9 +3172,10 @@ static void dev_StretchRect(XCtx *c, void *u) {
                     MTLViewport vp = { ox + dl * s, oy + dt * s, (dr - dl) * s, (db - dt) * s, 0.0, 1.0 };
                     [enc setViewport:vp];
                 } else if (drect_va) {
-                    s32 dl = (s32)M32(drect_va + 0), dt = (s32)M32(drect_va + 4);
-                    s32 dr = (s32)M32(drect_va + 8), db = (s32)M32(drect_va + 12);
-                    MTLViewport vp = { (double)dl, (double)dt, (double)(dr - dl), (double)(db - dt), 0.0, 1.0 };
+                    double ds = (sd->parent && sd->parent->rt_scale > 1) ? (double)sd->parent->rt_scale : 1.0;
+                    double dl = (double)(s32)M32(drect_va + 0) * ds, dt = (double)(s32)M32(drect_va + 4) * ds;
+                    double dr = (double)(s32)M32(drect_va + 8) * ds, db = (double)(s32)M32(drect_va + 12) * ds;
+                    MTLViewport vp = { dl, dt, dr - dl, db - dt, 0.0, 1.0 };
                     [enc setViewport:vp];
                 }
                 float uv_rect[4] = { u0, v0, u1, v1 };

@@ -5,6 +5,7 @@
 #include "bayo_fixes.h"
 #include "bayo_rt.h"
 
+#include <atomic>
 #include <stdio.h>
 #include <string.h>
 
@@ -14,6 +15,10 @@ constexpr u32 VA_GAMEDATA       = 0x05A97ED0u; /* Primary cGameData (all Options
 constexpr u32 VA_GAMEDATA_2     = 0x05AA9AB0u; /* Secondary cGameData (Graphics tab +0x150..+0x188) */
 constexpr u32 VA_SAVE_BUSY      = 0x05BB1AC8u; /* Save manager busy flag (0 = idle) */
 constexpr u32 SYSTEM_DATA_MAGIC = 0x20090217u; /* Loaded cGameData header magic */
+
+std::atomic<int>  g_dof_mode{ BAYO_DOF_AUTO };
+std::atomic<int>  g_shadow_filter{ BAYO_SHADOW_SHARP };
+std::atomic<bool> g_rt_scale_dirty{ false };
 
 static void sync_system_data_copies(void) {
     if (!xrc_mem) return;
@@ -58,4 +63,71 @@ static void sync_system_data_copies(void) {
 extern "C" void bayo_fixes_on_present(XCtx *c) {
     (void)c;
     sync_system_data_copies();
+}
+
+extern "C" int bayo_fixes_get_dof_mode(void) {
+    return g_dof_mode.load(std::memory_order_relaxed);
+}
+
+extern "C" void bayo_fixes_set_dof_mode(int mode) {
+    if (mode < 0 || mode >= BAYO_DOF_COUNT) mode = BAYO_DOF_AUTO;
+    if (g_dof_mode.exchange(mode, std::memory_order_relaxed) != mode) {
+        g_rt_scale_dirty.store(true, std::memory_order_relaxed);
+    }
+}
+
+extern "C" const char *bayo_fixes_dof_mode_name(int mode) {
+    switch (mode) {
+        case BAYO_DOF_AUTO:     return "Auto (Native)";
+        case BAYO_DOF_ORIGINAL: return "1x (Original)";
+        case BAYO_DOF_2X:       return "2x";
+        case BAYO_DOF_3X:       return "3x";
+        case BAYO_DOF_4X:       return "4x";
+        case BAYO_DOF_OFF:      return "Off";
+        default:                return "Auto (Native)";
+    }
+}
+
+extern "C" uint32_t bayo_fixes_get_effective_dof_scale(uint32_t fb_h) {
+    switch (g_dof_mode.load(std::memory_order_relaxed)) {
+        case BAYO_DOF_AUTO: {
+            uint32_t s = (fb_h + 360u) / 720u; /* 720p->1x, 1080p/1440p->2x, 2160p->3x */
+            if (s < 1u) s = 1u;
+            if (s > 4u) s = 4u;
+            return s;
+        }
+        case BAYO_DOF_ORIGINAL: return 1u;
+        case BAYO_DOF_2X:       return 2u;
+        case BAYO_DOF_3X:       return 3u;
+        case BAYO_DOF_4X:       return 4u;
+        case BAYO_DOF_OFF:      return 1u;
+        default:                return 1u;
+    }
+}
+
+extern "C" bool bayo_fixes_is_dof_disabled(void) {
+    return g_dof_mode.load(std::memory_order_relaxed) == BAYO_DOF_OFF;
+}
+
+extern "C" int bayo_fixes_get_shadow_filter(void) {
+    return g_shadow_filter.load(std::memory_order_relaxed);
+}
+
+extern "C" void bayo_fixes_set_shadow_filter(int mode) {
+    if (mode < 0 || mode >= BAYO_SHADOW_COUNT) mode = BAYO_SHADOW_SHARP;
+    if (g_shadow_filter.exchange(mode, std::memory_order_relaxed) != mode) {
+        g_rt_scale_dirty.store(true, std::memory_order_relaxed);
+    }
+}
+
+extern "C" const char *bayo_fixes_shadow_filter_name(int mode) {
+    return (mode == BAYO_SHADOW_STANDARD) ? "Standard (1x)" : "Sharp (2x)";
+}
+
+extern "C" uint32_t bayo_fixes_get_effective_shadow_scale(void) {
+    return (g_shadow_filter.load(std::memory_order_relaxed) == BAYO_SHADOW_SHARP) ? 2u : 1u;
+}
+
+extern "C" bool bayo_fixes_consume_rt_scale_dirty(void) {
+    return g_rt_scale_dirty.exchange(false, std::memory_order_relaxed);
 }

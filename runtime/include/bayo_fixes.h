@@ -13,8 +13,38 @@
 extern "C" {
 #endif
 
+typedef enum {
+    BAYO_DOF_AUTO     = 0, /* Matches display resolution (1x@720p, 2x@1080p/1440p, 3x@4K) */
+    BAYO_DOF_ORIGINAL = 1, /* 1x original 720p 320x176 pyramid */
+    BAYO_DOF_2X       = 2, /* 2x (640x352) */
+    BAYO_DOF_3X       = 3, /* 3x (960x528) */
+    BAYO_DOF_4X       = 4, /* 4x (1280x704) */
+    BAYO_DOF_OFF      = 5, /* Disable DoF/Bloom pyramid draws */
+    BAYO_DOF_COUNT
+} BayoDofMode;
+
+typedef enum {
+    BAYO_SHADOW_SHARP    = 0, /* 2x shadow filter RT resolution */
+    BAYO_SHADOW_STANDARD = 1, /* 1x original shadow filter blur */
+    BAYO_SHADOW_COUNT
+} BayoShadowFilterMode;
+
 /* Called once per presented frame on the guest render thread. */
 void bayo_fixes_on_present(XCtx *c);
+
+/* DoF/Bloom & Shadow Filter RT resolution scaling */
+int         bayo_fixes_get_dof_mode(void);
+void        bayo_fixes_set_dof_mode(int mode);
+const char *bayo_fixes_dof_mode_name(int mode);
+uint32_t    bayo_fixes_get_effective_dof_scale(uint32_t fb_h);
+bool        bayo_fixes_is_dof_disabled(void);
+
+int         bayo_fixes_get_shadow_filter(void);
+void        bayo_fixes_set_shadow_filter(int mode);
+const char *bayo_fixes_shadow_filter_name(int mode);
+uint32_t    bayo_fixes_get_effective_shadow_scale(void);
+
+bool        bayo_fixes_consume_rt_scale_dirty(void);
 
 #ifdef __cplusplus
 }
