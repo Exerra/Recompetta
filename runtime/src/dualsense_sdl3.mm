@@ -659,10 +659,12 @@ static void reset_controller_neutral(SDL_Gamepad *gp, bool restoring_exit) {
         g_last_xtrig_r = 0;
         g_last_xtrig_sent_ms = 0;
     }
-    /* Release adaptive triggers (0x05 Off) and optionally reset DualSense LED in one
-     * atomic HID report so shutdown flushes reliably even over Bluetooth. */
+    /* Release adaptive triggers (0x05 Off) and optionally restore PlayStation P1 blue
+     * + center player LED in one atomic HID report so shutdown flushes reliably over BT.
+     * Note: ucEnableBits2 bit 0x08 (LED reset) extinguishes the lightbar on DualSense;
+     * setting 0x04 | 0x10 with P1 blue (0x00, 0x00, 0x40) + dot 0x04 restores idle blue. */
     bool need_trig_off = g_diag.cap_adaptive_triggers && g_trig_has_sent;
-    bool need_led_rst  = g_diag.cap_rgb_led && restoring_exit && g_restore_on_exit && g_led_has_sent;
+    bool need_led_rst  = g_diag.cap_rgb_led && restoring_exit && g_restore_on_exit;
 
     if (g_diag.is_dualsense && (need_trig_off || need_led_rst)) {
         DS5EffectsPacket pkt = {};
@@ -674,7 +676,11 @@ static void reset_controller_neutral(SDL_Gamepad *gp, bool restoring_exit) {
             memcpy(pkt.rgucLeftTriggerEffect,  off_block, 11);
         }
         if (need_led_rst) {
-            pkt.ucEnableBits2 = 0x08u; /* Sony native LED reset */
+            pkt.ucEnableBits2 = 0x04u | (g_diag.cap_player_led ? 0x10u : 0x00u);
+            pkt.ucLedRed      = 0x00u;
+            pkt.ucLedGreen    = 0x00u;
+            pkt.ucLedBlue     = 0x40u;
+            pkt.ucPadLights   = 0x04u; /* Center 1-dot Player 1 LED */
         }
         bool ok = SDL_SendGamepadEffect(gp, &pkt, (int)sizeof(pkt));
         if (need_trig_off && ok) {
