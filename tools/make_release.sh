@@ -81,6 +81,7 @@ C_SRCS=(
 )
 CXX_SRCS=(
     runtime/src/hrr_timing.cpp
+    runtime/src/bayo_fixes.cpp
 )
 OBJCXX_SRCS=(
     runtime/src/main.mm

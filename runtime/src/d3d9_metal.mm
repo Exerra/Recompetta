@@ -23,6 +23,7 @@
 #include <string>
 #include "bayo_rt.h"
 #include "bayo_hrr.h"
+#include "bayo_fixes.h"
 #include "bayo_overlay.h"
 #include "bayo_steam.h"
 #ifndef BAYO_RUNTIME_SHADER_INDEX
@@ -2105,6 +2106,7 @@ static void dev_Present(XCtx *c, void *u) {
         fprintf(stderr, "[d3d9] === F9 FRAME #%llu DUMP BEGIN ===\n", (unsigned long long)d->frame_count);
     }
     bayo_hrr_pace_frame();
+    bayo_fixes_on_present(c);
     bayo_steam_tick();
     dev_log_frame_stats(d, "Frame");
     d->draw_calls_frame = 0;
@@ -2130,6 +2132,7 @@ static void dev_PresentEx(XCtx *c, void *u) {
     d->frame_count++;
     g_bayo_frame_count = d->frame_count;
     bayo_hrr_pace_frame();
+    bayo_fixes_on_present(c);
     bayo_steam_tick();
     dev_log_frame_stats(d, "PresentEx Frame");
     d->draw_calls_frame = 0;
