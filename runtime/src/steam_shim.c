@@ -32,9 +32,11 @@
 #define BAYO_FAKE_STEAM_ID    0x0110000100000001ull
 
 /* Steamworks callback IDs */
-#define k_iCallback_UserStatsReceived     1101
-#define k_iCallback_UserStatsStored       1102
-#define k_iCallback_UserAchievementStored 1103
+#define k_iCallback_SteamAPICallCompleted    703
+#define k_iCallback_UserStatsReceived       1101
+#define k_iCallback_UserStatsStored         1102
+#define k_iCallback_UserAchievementStored   1103
+#define k_iCallback_LeaderboardScoreUploaded 1106
 
 /* Real 50 Bayonetta achievement API names in exact Bayonetta.exe (0x00f47350) order.
  * Bayonetta's xf_00c7cb10 validates GetAchievementName(id - 1) against this table by
@@ -146,6 +148,12 @@ typedef struct {
 /* macOS Steamworks callback structs are 4-byte packed */
 #pragma pack(push, 4)
 typedef struct {
+    uint64_t m_hAsyncCall;
+    int32_t  m_iCallback;
+    uint32_t m_cubParam;
+} MacSteamAPICallCompleted_t;
+
+typedef struct {
     uint64_t m_nGameID;
     int32_t  m_eResult;
     uint64_t m_steamIDUser;
@@ -163,6 +171,23 @@ typedef struct {
     uint32_t m_nCurProgress;
     uint32_t m_nMaxProgress;
 } MacUserAchievementStored_t;
+
+typedef struct {
+    uint8_t  m_bSuccess;
+    uint64_t m_hSteamLeaderboard;
+    int32_t  m_nScore;
+    uint8_t  m_bScoreChanged;
+    int32_t  m_nGlobalRankNew;
+    int32_t  m_nGlobalRankPrevious;
+} MacLeaderboardScoreUploaded_t;
+
+typedef struct {
+    uint64_t m_steamIDUser;
+    int32_t  m_nGlobalRank;
+    int32_t  m_nScore;
+    int32_t  m_cDetails;
+    uint64_t m_hUGC;
+} MacLeaderboardEntry_t;
 #pragma pack(pop)
 
 static inline void *sc_vfn(void *obj, size_t off) {
@@ -174,6 +199,8 @@ static inline void *sc_vfn(void *obj, size_t off) {
 typedef void* (*fn_sc_CreateInterface)(const char *name, int *ret);
 typedef bool  (*fn_sc_BGetCallback)(HSteamPipe pipe, SteamCallbackMsg *msg);
 typedef void  (*fn_sc_FreeLastCallback)(HSteamPipe pipe);
+typedef bool  (*fn_sc_GetAPICallResult)(HSteamPipe pipe, uint64_t hCall, void *pCallback,
+                                        int cubCallback, int iCallbackExpected, bool *pbFailed);
 
 /* ISteamClient017 vtable calls (macOS 64-bit Itanium ABI) */
 typedef HSteamPipe (*fn_sc_CreateSteamPipe)(void *self);
@@ -213,6 +240,9 @@ typedef bool        (*fn_sutil_GetBool)(void *self);
 typedef bool        (*fn_sutil_GetImageSize)(void *self, int32_t img, uint32_t *pw, uint32_t *ph);
 typedef bool        (*fn_sutil_GetImageRGBA)(void *self, int32_t img, uint8_t *dst, int32_t sz);
 typedef void        (*fn_sutil_SetPos)(void *self, int32_t pos);
+typedef bool        (*fn_sutil_IsAPICallCompleted)(void *self, uint64_t hCall, bool *pbFailed);
+typedef int32_t     (*fn_sutil_GetAPICallFailureReason)(void *self, uint64_t hCall);
+typedef bool        (*fn_sutil_GetAPICallResult)(void *self, uint64_t hCall, void *pCallback, int cub, int iExpected, bool *pbFailed);
 typedef void        (*fn_sutil_SetInset)(void *self, int32_t horiz, int32_t vert);
 
 typedef bool        (*fn_sa_GetBool)(void *self);
@@ -236,6 +266,25 @@ typedef const char* (*fn_st_GetAchievementDisplayAttribute)(void *self, const ch
 typedef bool        (*fn_st_IndicateAchievementProgress)(void *self, const char *name, uint32_t cur, uint32_t max);
 typedef uint32_t    (*fn_st_GetNumAchievements)(void *self);
 typedef const char* (*fn_st_GetAchievementName)(void *self, uint32_t idx);
+typedef uint64_t    (*fn_st_FindOrCreateLeaderboard)(void *self, const char *name, int32_t sort_m, int32_t disp_t);
+typedef uint64_t    (*fn_st_FindLeaderboard)(void *self, const char *name);
+typedef const char* (*fn_st_GetLeaderboardName)(void *self, uint64_t lb);
+typedef int32_t     (*fn_st_GetLeaderboardInt)(void *self, uint64_t lb);
+typedef uint64_t    (*fn_st_DownloadLeaderboardEntries)(void *self, uint64_t lb, int32_t req, int32_t rstart, int32_t rend);
+typedef uint64_t    (*fn_st_DownloadLeaderboardEntriesForUsers)(void *self, uint64_t lb, uint64_t *users, int32_t cnt);
+typedef bool        (*fn_st_GetDownloadedLeaderboardEntry)(void *self, uint64_t entries, int32_t idx, MacLeaderboardEntry_t *out, int32_t *details, int32_t max_det);
+typedef uint64_t    (*fn_st_UploadLeaderboardScore)(void *self, uint64_t lb, int32_t method, int32_t score, const int32_t *details, int32_t cnt);
+typedef uint64_t    (*fn_st_AttachLeaderboardUGC)(void *self, uint64_t lb, uint64_t ugc);
+typedef uint64_t    (*fn_st_GetNumberOfCurrentPlayers)(void *self);
+
+/* Pending completed real Steam async CallResult (drained on guest thread inside SteamAPI_RunCallbacks) */
+typedef struct {
+    uint64_t hAPICall;
+    int32_t  iCallback;
+    bool     io_fail;
+    uint32_t cubParam;
+    uint8_t  data[512];
+} PendingRealCallResult;
 
 /* Pending guest callback queue (drained on guest thread inside SteamAPI_RunCallbacks) */
 typedef struct {
@@ -273,6 +322,7 @@ static void                  *g_sc_lib = NULL;
 static fn_sc_CreateInterface  g_sc_create_iface = NULL;
 static fn_sc_BGetCallback     g_sc_bget_cb = NULL;
 static fn_sc_FreeLastCallback g_sc_free_cb = NULL;
+static fn_sc_GetAPICallResult g_sc_get_api_res = NULL;
 static void                  *g_real_client = NULL;
 static HSteamPipe             g_real_pipe = 0;
 static HSteamUser             g_real_user = 0;
@@ -297,6 +347,8 @@ static SteamCallbackReg     g_cb_regs[64];
 static int                  g_cb_reg_cnt = 0;
 static PendingGuestCallback g_pending_cbs[32];
 static int                  g_pending_cb_cnt = 0;
+static PendingRealCallResult g_pending_real_cr[32];
+static int                  g_pending_real_cr_cnt = 0;
 
 /* Forward declarations */
 static void ledger_load_locked(void);
@@ -315,6 +367,43 @@ static void queue_guest_callback_locked(const PendingGuestCallback *ev) {
         g_pending_cb_cnt = 31;
     }
     g_pending_cbs[g_pending_cb_cnt++] = *ev;
+}
+
+static void queue_real_call_result_locked(const PendingRealCallResult *cr) {
+    if (g_pending_real_cr_cnt >= 32) {
+        memmove(&g_pending_real_cr[0], &g_pending_real_cr[1], sizeof(PendingRealCallResult) * 31);
+        g_pending_real_cr_cnt = 31;
+    }
+    g_pending_real_cr[g_pending_real_cr_cnt++] = *cr;
+}
+
+/* Marshal macOS pack(4) Steamworks callback/call-result structs into Win32 pack(8) guest memory. */
+static void marshal_mac_steam_struct_to_win32(int32_t iCallback, const uint8_t *src, uint32_t src_len,
+                                              u32 dst_va, uint32_t dst_cap) {
+    if (!dst_va || dst_cap == 0) return;
+    memset(gptr(dst_va), 0, dst_cap);
+    if (!src || src_len == 0) return;
+    if (iCallback == k_iCallback_UserStatsReceived && src_len >= sizeof(MacUserStatsReceived_t) && dst_cap >= 24) {
+        MacUserStatsReceived_t in;
+        memcpy(&in, src, sizeof(in));
+        M64(dst_va + 0)  = in.m_nGameID;
+        M32(dst_va + 8)  = (u32)in.m_eResult;
+        M64(dst_va + 16) = in.m_steamIDUser;
+        return;
+    }
+    if (iCallback == k_iCallback_LeaderboardScoreUploaded && src_len >= sizeof(MacLeaderboardScoreUploaded_t) && dst_cap >= 32) {
+        MacLeaderboardScoreUploaded_t in;
+        memcpy(&in, src, sizeof(in));
+        M8(dst_va + 0)   = in.m_bSuccess;
+        M64(dst_va + 8)  = in.m_hSteamLeaderboard;
+        M32(dst_va + 16) = (u32)in.m_nScore;
+        M8(dst_va + 20)  = in.m_bScoreChanged;
+        M32(dst_va + 24) = (u32)in.m_nGlobalRankNew;
+        M32(dst_va + 28) = (u32)in.m_nGlobalRankPrevious;
+        return;
+    }
+    uint32_t n = src_len < dst_cap ? src_len : dst_cap;
+    memcpy(gptr(dst_va), src, n);
 }
 
 /* ============================================================================
@@ -436,6 +525,7 @@ static bool real_steam_load_lib_locked(void) {
         fn_sc_CreateInterface ci = (fn_sc_CreateInterface)dlsym(lib, "CreateInterface");
         fn_sc_BGetCallback bg = (fn_sc_BGetCallback)dlsym(lib, "Steam_BGetCallback");
         fn_sc_FreeLastCallback fl = (fn_sc_FreeLastCallback)dlsym(lib, "Steam_FreeLastCallback");
+        fn_sc_GetAPICallResult gar = (fn_sc_GetAPICallResult)dlsym(lib, "Steam_GetAPICallResult");
         if (!ci || !bg || !fl) {
             fprintf(stderr, "[steam] steamclient.dylib missing required exports\n");
             continue;
@@ -444,6 +534,7 @@ static bool real_steam_load_lib_locked(void) {
         g_sc_create_iface = ci;
         g_sc_bget_cb = bg;
         g_sc_free_cb = fl;
+        g_sc_get_api_res = gar;
         fprintf(stderr, "[steam] Loaded native macOS Steam client library: %s\n", cand[i]);
         return true;
     }
@@ -454,7 +545,22 @@ static void real_steam_pump_locked(void) {
     if (!real_steam_connected_locked() || !g_sc_bget_cb || !g_sc_free_cb) return;
     SteamCallbackMsg msg;
     while (g_sc_bget_cb(g_real_pipe, &msg)) {
-        if (msg.m_iCallback == k_iCallback_UserStatsReceived &&
+        if (msg.m_iCallback == k_iCallback_SteamAPICallCompleted &&
+            msg.m_pubParam && msg.m_cubParam >= (int)sizeof(MacSteamAPICallCompleted_t) &&
+            g_sc_get_api_res) {
+            MacSteamAPICallCompleted_t comp;
+            memcpy(&comp, msg.m_pubParam, sizeof(comp));
+            PendingRealCallResult cr;
+            memset(&cr, 0, sizeof(cr));
+            cr.hAPICall  = comp.m_hAsyncCall;
+            cr.iCallback = comp.m_iCallback;
+            cr.cubParam  = comp.m_cubParam <= sizeof(cr.data) ? comp.m_cubParam : (uint32_t)sizeof(cr.data);
+            bool failed = false;
+            bool ok = g_sc_get_api_res(g_real_pipe, comp.m_hAsyncCall, cr.data,
+                                       (int)(cr.cubParam > 0 ? cr.cubParam : 4u), comp.m_iCallback, &failed);
+            cr.io_fail = !ok || failed;
+            queue_real_call_result_locked(&cr);
+        } else if (msg.m_iCallback == k_iCallback_UserStatsReceived &&
             msg.m_pubParam && msg.m_cubParam >= (int)sizeof(MacUserStatsReceived_t)) {
             MacUserStatsReceived_t r;
             memcpy(&r, msg.m_pubParam, sizeof(r));
@@ -1242,6 +1348,54 @@ static void sutil_SetOverlayNotificationPosition(XCtx *c, void *u) {
     pthread_mutex_unlock(&g_steam_mtx);
     ret_stdcall(c, 0, 4);
 }
+static void sutil_IsAPICallCompleted(XCtx *c, void *u) {
+    (void)u;
+    uint64_t h = g_arg64(c, 0);
+    uint8_t *pf = (uint8_t *)gptr(g_arg(c, 2));
+    bool failed = false;
+    bool ok = true;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked() && g_real_sutils && !(h & 0x4000000000000000ull)) {
+        ok = ((fn_sutil_IsAPICallCompleted)sc_vfn(g_real_sutils, 0x58))(g_real_sutils, h, &failed);
+    }
+    pthread_mutex_unlock(&g_steam_mtx);
+    if (pf) *pf = failed ? 1u : 0u;
+    ret_stdcall(c, ok ? 1u : 0u, 12);
+}
+static void sutil_GetAPICallFailureReason(XCtx *c, void *u) {
+    (void)u;
+    uint64_t h = g_arg64(c, 0);
+    int32_t r = 0;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked() && g_real_sutils && !(h & 0x4000000000000000ull)) {
+        r = ((fn_sutil_GetAPICallFailureReason)sc_vfn(g_real_sutils, 0x60))(g_real_sutils, h);
+    }
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, (u32)r, 8);
+}
+static void sutil_GetAPICallResult(XCtx *c, void *u) {
+    (void)u;
+    uint64_t h = g_arg64(c, 0);
+    u32 dst_va = g_arg(c, 2);
+    int32_t cub = (int32_t)g_arg(c, 3);
+    int32_t id  = (int32_t)g_arg(c, 4);
+    uint8_t *pf = (uint8_t *)gptr(g_arg(c, 5));
+    bool ok = false;
+    bool failed = false;
+    uint8_t tmp[512];
+    int32_t tmp_sz = (cub > 0 && cub <= (int32_t)sizeof(tmp)) ? cub : (int32_t)sizeof(tmp);
+    memset(tmp, 0, sizeof(tmp));
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked() && g_real_sutils && dst_va && cub > 0 && !(h & 0x4000000000000000ull)) {
+        ok = ((fn_sutil_GetAPICallResult)sc_vfn(g_real_sutils, 0x68))(g_real_sutils, h, tmp, tmp_sz, id, &failed);
+    }
+    pthread_mutex_unlock(&g_steam_mtx);
+    if (pf) *pf = failed ? 1u : 0u;
+    if (ok && dst_va && cub > 0) {
+        marshal_mac_steam_struct_to_win32(id, tmp, (uint32_t)tmp_sz, dst_va, (uint32_t)cub);
+    }
+    ret_stdcall(c, ok ? 1u : 0u, 24);
+}
 static void sutil_IsOverlayEnabled(XCtx *c, void *u) {
     (void)u;
     bool v = false;
@@ -1385,7 +1539,7 @@ typedef struct {
     u64 hAPICall;
 } SteamCallResultReg;
 
-static u64                g_next_api_call = 1;
+static u64                g_next_api_call = 0x4000000000000001ull;
 static SteamAsyncCall     g_async_calls[64];
 static int                g_async_call_cnt = 0;
 static SteamCallResultReg g_call_regs[64];
@@ -1972,8 +2126,156 @@ static void stats_GetAchievementName(XCtx *c, void *u) {
     ret_stdcall(c, s, 4);
 }
 
+static void stats_FindOrCreateLeaderboard(XCtx *c, void *u) {
+    (void)u;
+    const char *name = gstr(g_arg(c, 0));
+    int32_t sort_m = (int32_t)g_arg(c, 1);
+    int32_t disp_t = (int32_t)g_arg(c, 2);
+    u64 h = 0;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (name && real_steam_connected_locked())
+        h = ((fn_st_FindOrCreateLeaderboard)sc_vfn(g_real_sstats, 0xB0))(g_real_sstats, name, sort_m, disp_t);
+    pthread_mutex_unlock(&g_steam_mtx);
+    c->edx = (u32)(h >> 32);
+    ret_stdcall(c, (u32)h, 12);
+}
+static void stats_FindLeaderboard(XCtx *c, void *u) {
+    (void)u;
+    const char *name = gstr(g_arg(c, 0));
+    u64 h = 0;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (name && real_steam_connected_locked())
+        h = ((fn_st_FindLeaderboard)sc_vfn(g_real_sstats, 0xB8))(g_real_sstats, name);
+    pthread_mutex_unlock(&g_steam_mtx);
+    c->edx = (u32)(h >> 32);
+    ret_stdcall(c, (u32)h, 4);
+}
 static void stats_GetLeaderboardName(XCtx *c, void *u) {
-    (void)u; ret_stdcall(c, stats_empty_str(), 8);
+    (void)u;
+    u64 lb = g_arg64(c, 0);
+    u32 res = stats_empty_str();
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked()) {
+        const char *s = ((fn_st_GetLeaderboardName)sc_vfn(g_real_sstats, 0xC0))(g_real_sstats, lb);
+        if (s && s[0]) res = stats_copy_temp_str(s);
+    }
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, res, 8);
+}
+static void stats_GetLeaderboardEntryCount(XCtx *c, void *u) {
+    (void)u;
+    u64 lb = g_arg64(c, 0);
+    int32_t r = 0;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked())
+        r = ((fn_st_GetLeaderboardInt)sc_vfn(g_real_sstats, 0xC8))(g_real_sstats, lb);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, (u32)r, 8);
+}
+static void stats_GetLeaderboardSortMethod(XCtx *c, void *u) {
+    (void)u;
+    u64 lb = g_arg64(c, 0);
+    int32_t r = 0;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked())
+        r = ((fn_st_GetLeaderboardInt)sc_vfn(g_real_sstats, 0xD0))(g_real_sstats, lb);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, (u32)r, 8);
+}
+static void stats_GetLeaderboardDisplayType(XCtx *c, void *u) {
+    (void)u;
+    u64 lb = g_arg64(c, 0);
+    int32_t r = 0;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked())
+        r = ((fn_st_GetLeaderboardInt)sc_vfn(g_real_sstats, 0xD8))(g_real_sstats, lb);
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_stdcall(c, (u32)r, 8);
+}
+static void stats_DownloadLeaderboardEntries(XCtx *c, void *u) {
+    (void)u;
+    u64 lb = g_arg64(c, 0);
+    int32_t req = (int32_t)g_arg(c, 2), rstart = (int32_t)g_arg(c, 3), rend = (int32_t)g_arg(c, 4);
+    u64 h = 0;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked())
+        h = ((fn_st_DownloadLeaderboardEntries)sc_vfn(g_real_sstats, 0xE0))(g_real_sstats, lb, req, rstart, rend);
+    pthread_mutex_unlock(&g_steam_mtx);
+    c->edx = (u32)(h >> 32);
+    ret_stdcall(c, (u32)h, 20);
+}
+static void stats_DownloadLeaderboardEntriesForUsers(XCtx *c, void *u) {
+    (void)u;
+    u64 lb = g_arg64(c, 0);
+    uint64_t *users = (uint64_t *)gptr(g_arg(c, 2));
+    int32_t cnt = (int32_t)g_arg(c, 3);
+    u64 h = 0;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (users && real_steam_connected_locked())
+        h = ((fn_st_DownloadLeaderboardEntriesForUsers)sc_vfn(g_real_sstats, 0xE8))(g_real_sstats, lb, users, cnt);
+    pthread_mutex_unlock(&g_steam_mtx);
+    c->edx = (u32)(h >> 32);
+    ret_stdcall(c, (u32)h, 16);
+}
+static void stats_GetDownloadedLeaderboardEntry(XCtx *c, void *u) {
+    (void)u;
+    u64 entries = g_arg64(c, 0);
+    int32_t idx = (int32_t)g_arg(c, 2);
+    u32 out_va  = g_arg(c, 3);
+    int32_t *details = (int32_t *)gptr(g_arg(c, 4));
+    int32_t max_det  = (int32_t)g_arg(c, 5);
+    bool ok = false;
+    MacLeaderboardEntry_t le;
+    memset(&le, 0, sizeof(le));
+    pthread_mutex_lock(&g_steam_mtx);
+    if (out_va && real_steam_connected_locked())
+        ok = ((fn_st_GetDownloadedLeaderboardEntry)sc_vfn(g_real_sstats, 0xF0))(g_real_sstats, entries, idx, &le, details, max_det);
+    pthread_mutex_unlock(&g_steam_mtx);
+    if (ok && out_va) {
+        /* Marshal macOS pack(4) (28B) -> Win32 pack(8) (32B: m_hUGC aligned to +24) */
+        M64(out_va + 0)  = le.m_steamIDUser;
+        M32(out_va + 8)  = (u32)le.m_nGlobalRank;
+        M32(out_va + 12) = (u32)le.m_nScore;
+        M32(out_va + 16) = (u32)le.m_cDetails;
+        M32(out_va + 20) = 0;
+        M64(out_va + 24) = le.m_hUGC;
+    }
+    ret_stdcall(c, ok ? 1u : 0u, 24);
+}
+static void stats_UploadLeaderboardScore(XCtx *c, void *u) {
+    (void)u;
+    u64 lb = g_arg64(c, 0);
+    int32_t method = (int32_t)g_arg(c, 2), score = (int32_t)g_arg(c, 3);
+    const int32_t *details = (const int32_t *)gptr(g_arg(c, 4));
+    int32_t cnt = (int32_t)g_arg(c, 5);
+    u64 h = 0;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked())
+        h = ((fn_st_UploadLeaderboardScore)sc_vfn(g_real_sstats, 0xF8))(g_real_sstats, lb, method, score, details, cnt);
+    pthread_mutex_unlock(&g_steam_mtx);
+    c->edx = (u32)(h >> 32);
+    ret_stdcall(c, (u32)h, 24);
+}
+static void stats_AttachLeaderboardUGC(XCtx *c, void *u) {
+    (void)u;
+    u64 lb = g_arg64(c, 0), ugc = g_arg64(c, 2);
+    u64 h = 0;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked())
+        h = ((fn_st_AttachLeaderboardUGC)sc_vfn(g_real_sstats, 0x100))(g_real_sstats, lb, ugc);
+    pthread_mutex_unlock(&g_steam_mtx);
+    c->edx = (u32)(h >> 32);
+    ret_stdcall(c, (u32)h, 16);
+}
+static void stats_GetNumberOfCurrentPlayers(XCtx *c, void *u) {
+    (void)u;
+    u64 h = 0;
+    pthread_mutex_lock(&g_steam_mtx);
+    if (real_steam_connected_locked())
+        h = ((fn_st_GetNumberOfCurrentPlayers)sc_vfn(g_real_sstats, 0x108))(g_real_sstats);
+    pthread_mutex_unlock(&g_steam_mtx);
+    c->edx = (u32)(h >> 32);
+    ret_stdcall(c, (u32)h, 0);
 }
 
 static void init_steam_ifaces(void) {
@@ -2031,9 +2333,9 @@ static void init_steam_ifaces(void) {
         vt[6]  = sutil_GetImageRGBA;
         vt[9]  = sutil_GetAppID;
         vt[10] = sutil_SetOverlayNotificationPosition;
-        vt[11] = st_ret0_12;
-        vt[12] = st_ret0_8;
-        vt[13] = st_ret0_24;
+        vt[11] = sutil_IsAPICallCompleted;
+        vt[12] = sutil_GetAPICallFailureReason;
+        vt[13] = sutil_GetAPICallResult;
         vt[17] = sutil_IsOverlayEnabled;
         vt[23] = sutil_GetSteamUILanguage;
         vt[25] = sutil_SetOverlayNotificationInset;
@@ -2110,18 +2412,18 @@ static void init_steam_ifaces(void) {
         vt[19] = st_ret0_16;                           /* GetUserAchievement                 (16) */
         vt[20] = st_ret0_20;                           /* GetUserAchievementAndUnlockTime    (20) */
         vt[21] = stats_ResetAllStats;                  /* ResetAllStats(bool) [BLOCKED]       (4) */
-        vt[22] = st_ret0_64_12;                        /* FindOrCreateLeaderboard            (12) */
-        vt[23] = st_ret0_64_4;                         /* FindLeaderboard(name)               (4) */
+        vt[22] = stats_FindOrCreateLeaderboard;        /* FindOrCreateLeaderboard            (12) */
+        vt[23] = stats_FindLeaderboard;                /* FindLeaderboard(name)               (4) */
         vt[24] = stats_GetLeaderboardName;             /* GetLeaderboardName(u64 lb)          (8) */
-        vt[25] = st_ret0_8;                            /* GetLeaderboardEntryCount(u64 lb)    (8) */
-        vt[26] = st_ret0_8;                            /* GetLeaderboardSortMethod(u64 lb)    (8) */
-        vt[27] = st_ret0_8;                            /* GetLeaderboardDisplayType(u64 lb)   (8) */
-        vt[28] = st_ret0_20;                           /* DownloadLeaderboardEntries         (20) */
-        vt[29] = st_ret0_16;                           /* DownloadLeaderboardEntriesForUsers (16) */
-        vt[30] = st_ret0_24;                           /* GetDownloadedLeaderboardEntry      (24) */
-        vt[31] = st_ret0_24;                           /* UploadLeaderboardScore             (24) */
-        vt[32] = st_ret0_16;                           /* AttachLeaderboardUGC               (16) */
-        vt[33] = st_ret0_0;                            /* GetNumberOfCurrentPlayers()             */
+        vt[25] = stats_GetLeaderboardEntryCount;       /* GetLeaderboardEntryCount(u64 lb)    (8) */
+        vt[26] = stats_GetLeaderboardSortMethod;       /* GetLeaderboardSortMethod(u64 lb)    (8) */
+        vt[27] = stats_GetLeaderboardDisplayType;      /* GetLeaderboardDisplayType(u64 lb)   (8) */
+        vt[28] = stats_DownloadLeaderboardEntries;     /* DownloadLeaderboardEntries         (20) */
+        vt[29] = stats_DownloadLeaderboardEntriesForUsers; /* DownloadLeaderboardEntriesForUsers (16) */
+        vt[30] = stats_GetDownloadedLeaderboardEntry;  /* GetDownloadedLeaderboardEntry      (24) */
+        vt[31] = stats_UploadLeaderboardScore;         /* UploadLeaderboardScore             (24) */
+        vt[32] = stats_AttachLeaderboardUGC;           /* AttachLeaderboardUGC               (16) */
+        vt[33] = stats_GetNumberOfCurrentPlayers;      /* GetNumberOfCurrentPlayers()             */
         vt[34] = st_ret0_0;                            /* RequestGlobalAchievementPercentages()   */
         vt[35] = st_ret0_16;                           /* GetMostAchievedAchievementInfo     (16) */
         vt[36] = st_ret0_20;                           /* GetNextMostAchievedAchievementInfo (20) */
@@ -2242,6 +2544,13 @@ static void steam_RunCallbacks(XCtx *c) {
     PendingDispatch todo[16];
     int ntodo = 0;
 
+    typedef struct {
+        u32 pCallback;
+        PendingRealCallResult cr;
+    } RealCallResultDispatch;
+    RealCallResultDispatch real_cr_todo[16];
+    int nreal_cr = 0;
+
     PendingGuestCallback cb_todo[16];
     int ncb = 0;
     SteamCallbackReg regs_snap[64];
@@ -2252,7 +2561,7 @@ static void steam_RunCallbacks(XCtx *c) {
         real_steam_pump_locked();
     }
 
-    /* 1. Drain completed async RemoteStorage CallResults */
+    /* 1a. Drain completed local synthetic async RemoteStorage CallResults */
     for (int r = 0; r < g_call_reg_cnt && ntodo < 16; ) {
         u64 h = g_call_regs[r].hAPICall;
         int found = -1;
@@ -2286,6 +2595,32 @@ static void steam_RunCallbacks(XCtx *c) {
         }
     }
 
+    /* 1b. Drain completed real Steam async CallResults (Leaderboards, Cloud Async, etc.) */
+    for (int i = 0; i < g_pending_real_cr_cnt && nreal_cr < 16; ) {
+        u64 h = g_pending_real_cr[i].hAPICall;
+        bool matched = false;
+        for (int r = 0; r < g_call_reg_cnt && nreal_cr < 16; ) {
+            if (g_call_regs[r].hAPICall == h) {
+                real_cr_todo[nreal_cr].pCallback = g_call_regs[r].pCallback;
+                real_cr_todo[nreal_cr].cr = g_pending_real_cr[i];
+                nreal_cr++;
+                matched = true;
+                memmove(&g_call_regs[r], &g_call_regs[r + 1],
+                        sizeof(SteamCallResultReg) * (size_t)(g_call_reg_cnt - r - 1));
+                g_call_reg_cnt--;
+            } else {
+                r++;
+            }
+        }
+        if (matched || g_pending_real_cr_cnt > 16) {
+            memmove(&g_pending_real_cr[i], &g_pending_real_cr[i + 1],
+                    sizeof(PendingRealCallResult) * (size_t)(g_pending_real_cr_cnt - i - 1));
+            g_pending_real_cr_cnt--;
+        } else {
+            i++;
+        }
+    }
+
     /* 2. Drain queued broadcast callbacks (UserStatsReceived/Stored/AchievementStored) */
     if (g_pending_cb_cnt > 0 && g_cb_reg_cnt > 0) {
         ncb = g_pending_cb_cnt < 16 ? g_pending_cb_cnt : 16;
@@ -2304,11 +2639,11 @@ static void steam_RunCallbacks(XCtx *c) {
     }
     pthread_mutex_unlock(&g_steam_mtx);
 
-    if ((ntodo > 0 || ncb > 0) && !g_cb_param_va) {
-        g_cb_param_va = bayo_alloc_com(256);
+    if ((ntodo > 0 || nreal_cr > 0 || ncb > 0) && !g_cb_param_va) {
+        g_cb_param_va = bayo_alloc_com(512);
     }
 
-    /* Dispatch CallResults (MSVC CCallResult vtable slot 0: Run(pvParam, bIOFailure, hAPICall)) */
+    /* Dispatch local CallResults (MSVC CCallResult vtable slot 0: Run(pvParam, bIOFailure, hAPICall)) */
     for (int i = 0; i < ntodo; i++) {
         u32 pCb = todo[i].pCallback;
         if (!pCb) continue;
@@ -2316,7 +2651,7 @@ static void steam_RunCallbacks(XCtx *c) {
         if (!vtbl) continue;
         u32 run_fn = M32(vtbl + 0);
         if (!run_fn) continue;
-        memset(gptr(g_cb_param_va), 0, 256);
+        memset(gptr(g_cb_param_va), 0, 512);
         if (todo[i].is_read) {
             M64(g_cb_param_va + 0)  = todo[i].hAPICall;
             M32(g_cb_param_va + 8)  = todo[i].eresult;
@@ -2330,6 +2665,28 @@ static void steam_RunCallbacks(XCtx *c) {
             todo[i].io_fail ? 1u : 0u,
             (u32)todo[i].hAPICall,
             (u32)(todo[i].hAPICall >> 32)
+        };
+        bayo_call_guest_thiscall(c, pCb, run_fn, 4, args);
+    }
+
+    /* Dispatch real Steam CallResults (marshaled from macOS pack(4) -> Win32 pack(8)) */
+    for (int i = 0; i < nreal_cr; i++) {
+        u32 pCb = real_cr_todo[i].pCallback;
+        if (!pCb) continue;
+        u32 vtbl = M32(pCb);
+        if (!vtbl) continue;
+        u32 run_fn = M32(vtbl + 0);
+        if (!run_fn) continue;
+        marshal_mac_steam_struct_to_win32(real_cr_todo[i].cr.iCallback,
+                                          real_cr_todo[i].cr.data,
+                                          real_cr_todo[i].cr.cubParam,
+                                          g_cb_param_va, 512);
+        u64 h = real_cr_todo[i].cr.hAPICall;
+        u32 args[4] = {
+            g_cb_param_va,
+            real_cr_todo[i].cr.io_fail ? 1u : 0u,
+            (u32)h,
+            (u32)(h >> 32)
         };
         bayo_call_guest_thiscall(c, pCb, run_fn, 4, args);
     }
@@ -2374,8 +2731,18 @@ static void steam_RunCallbacks(XCtx *c) {
     ret_cdecl(c, 0);
 }
 
-static void steam_GetHSteamPipe(XCtx *c) { ret_cdecl(c, 1); }
-static void steam_GetHSteamUser(XCtx *c) { ret_cdecl(c, 1); }
+static void steam_GetHSteamPipe(XCtx *c) {
+    pthread_mutex_lock(&g_steam_mtx);
+    u32 r = real_steam_connected_locked() ? (u32)g_real_pipe : 1u;
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_cdecl(c, r);
+}
+static void steam_GetHSteamUser(XCtx *c) {
+    pthread_mutex_lock(&g_steam_mtx);
+    u32 r = real_steam_connected_locked() ? (u32)g_real_user : 1u;
+    pthread_mutex_unlock(&g_steam_mtx);
+    ret_cdecl(c, r);
+}
 
 static void steam_RegisterCallback(XCtx *c) {
     u32 pCb = g_arg(c, 0);
