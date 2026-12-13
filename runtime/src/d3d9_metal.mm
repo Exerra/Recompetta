@@ -1230,6 +1230,13 @@ static void dev_bind_draw_state(D3D9Device *d, u32 num_streams_used) {
 
     if (!d->cur_ps || !d->enc_ps_consts_clean || d->enc_ps_consts_shader != d->cur_ps) {
         bool ps_has_def = d->cur_ps && (!d->cur_ps->def_c.empty() || !d->cur_ps->def_i.empty() || !d->cur_ps->def_b.empty());
+        /* Bayonetta passes the render size in PS c194 and steps DoF/blur/shadow-filter taps by
+         * N / c194 (tuned for 720p). Report the 720p-equivalent size above 720p so blur width and
+         * soft shadows stay proportional at Retina / 4K resolutions. */
+        const u32 ref_w = d->bb_req_w ? d->bb_req_w : (u32)g_win_width;
+        const u32 ref_h = d->bb_req_h ? d->bb_req_h : (u32)g_win_height;
+        const float sw = d->ps_consts.c[194][0], sh = d->ps_consts.c[194][1];
+        const bool fix_c194 = (d->cur_ps != NULL && sh > 720.0f && sw == (float)ref_w && sh == (float)ref_h);
         if (!d->cur_ps || ps_has_def) {
             BayoPSConsts pc = d->ps_consts;
             if (!d->cur_ps) {
@@ -1248,10 +1255,13 @@ static void dev_bind_draw_state(D3D9Device *d, u32 num_streams_used) {
                 for (auto &dc : d->cur_ps->def_c) if (dc.reg < 224) memcpy(pc.c[dc.reg], dc.v, 16);
                 for (auto &di : d->cur_ps->def_i) if (di.reg < 16) memcpy(pc.ci[di.reg], di.v, 16);
                 for (auto &db : d->cur_ps->def_b) if (db.first < 16) pc.cb[db.first] = (int)db.second;
+                if (fix_c194) { pc.c[194][0] = sw * 720.0f / sh; pc.c[194][1] = 720.0f; }
             }
             [d->cur_enc setFragmentBytes:&pc length:sizeof(pc) atIndex:15];
         } else {
+            if (fix_c194) { d->ps_consts.c[194][0] = sw * 720.0f / sh; d->ps_consts.c[194][1] = 720.0f; }
             [d->cur_enc setFragmentBytes:&d->ps_consts length:sizeof(d->ps_consts) atIndex:15];
+            if (fix_c194) { d->ps_consts.c[194][0] = sw; d->ps_consts.c[194][1] = sh; }
         }
         d->enc_ps_consts_clean = (d->cur_ps != NULL);
         d->enc_ps_consts_shader = d->cur_ps;
