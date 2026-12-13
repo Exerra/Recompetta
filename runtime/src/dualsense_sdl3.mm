@@ -61,7 +61,6 @@ constexpr u32 kPlDodgeCount      = 0x94794u;
 constexpr u32 kPlBatWithinFrames = 0x94878u;
 constexpr u32 kPlWitchTimeDur    = 0x95D5Cu;
 constexpr u32 kPlWitchTimeMax    = 0x95D60u;
-constexpr u32 kPlForm            = 0x96B24u;
 constexpr u32 kPlEnemyCount      = 0x96B34u;
 constexpr u32 kPlMinStructSpan   = 0x96D00u;
 
@@ -144,6 +143,17 @@ bool               g_led_force_sync      = true;
 bool               g_prev_witch_time     = false;
 uint64_t           g_wt_flash_until_ms   = 0;
 uint64_t           g_last_tick_ms        = 0;
+
+/* Adaptive trigger deduplication & action tracking state */
+bool               g_trig_has_sent       = false;
+uint8_t            g_last_trig_l[11]     = {};
+uint8_t            g_last_trig_r[11]     = {};
+uint64_t           g_wt_trig_start_ms    = 0;
+uint64_t           g_wt_trig_snap_until  = 0;
+uint64_t           g_charge_hold_start   = 0;
+uint16_t           g_last_xtrig_l        = 0;
+uint16_t           g_last_xtrig_r        = 0;
+uint64_t           g_last_xtrig_sent_ms  = 0;
 
 static uint64_t now_ms() {
     static mach_timebase_info_data_t tb = {0, 0};
@@ -366,6 +376,231 @@ static void update_lightbar(SDL_Gamepad *gp, const GameStateSnap &gs,
     }
 }
 
+/* ============================================================================
+ * DualSense Adaptive Trigger 10-Zone Encoders (Official Sony Modes 0x05/21/25/26)
+ * ============================================================================ */
+static int scale_trig_force(int base_force) {
+    if (base_force <= 0 || g_trigger_strength == BAYO_TRIGGERS_OFF) return 0;
+    int scaled = base_force;
+    if (g_trigger_strength == BAYO_TRIGGERS_LIGHT)       scaled = (base_force + 1) / 2;
+    else if (g_trigger_strength == BAYO_TRIGGERS_STRONG) scaled = base_force + 2;
+    return clamp_int(scaled, 1, 8);
+}
+
+static void trig_encode_off(uint8_t out[11]) {
+    memset(out, 0, 11);
+    out[0] = 0x05u; /* Official Off: cleanly retracts actuator */
+}
+
+static void trig_encode_feedback(uint8_t out[11], int start_zone, int strength) {
+    memset(out, 0, 11);
+    int s = scale_trig_force(strength);
+    if (s <= 0 || start_zone > 9) { out[0] = 0x05u; return; }
+    start_zone = clamp_int(start_zone, 0, 9);
+    uint32_t fv = (uint32_t)(s - 1) & 0x7u;
+    uint16_t active = 0;
+    uint32_t forces = 0;
+    for (int z = start_zone; z < 10; z++) {
+        active |= (uint16_t)(1u << z);
+        forces |= (fv << (3 * z));
+    }
+    out[0] = 0x21u; /* Official Feedback */
+    out[1] = (uint8_t)(active & 0xFFu);
+    out[2] = (uint8_t)((active >> 8) & 0xFFu);
+    out[3] = (uint8_t)(forces & 0xFFu);
+    out[4] = (uint8_t)((forces >> 8) & 0xFFu);
+    out[5] = (uint8_t)((forces >> 16) & 0xFFu);
+    out[6] = (uint8_t)((forces >> 24) & 0xFFu);
+}
+
+static void trig_encode_weapon(uint8_t out[11], int start_zone, int end_zone, int strength) {
+    memset(out, 0, 11);
+    int s = scale_trig_force(strength);
+    if (s <= 0) { out[0] = 0x05u; return; }
+    start_zone = clamp_int(start_zone, 2, 7);
+    end_zone   = clamp_int(end_zone, start_zone + 1, 8);
+    uint16_t zones = (uint16_t)((1u << start_zone) | (1u << end_zone));
+    out[0] = 0x25u; /* Official Weapon (tactile break/click) */
+    out[1] = (uint8_t)(zones & 0xFFu);
+    out[2] = (uint8_t)((zones >> 8) & 0xFFu);
+    out[3] = (uint8_t)((s - 1) & 0x7u);
+}
+
+static void trig_encode_vibration(uint8_t out[11], int start_zone, int amplitude, uint8_t freq_hz) {
+    memset(out, 0, 11);
+    int a = scale_trig_force(amplitude);
+    if (a <= 0 || freq_hz == 0 || start_zone > 9) { out[0] = 0x05u; return; }
+    start_zone = clamp_int(start_zone, 0, 9);
+    uint32_t av = (uint32_t)(a - 1) & 0x7u;
+    uint16_t active = 0;
+    uint32_t amps = 0;
+    for (int z = start_zone; z < 10; z++) {
+        active |= (uint16_t)(1u << z);
+        amps   |= (av << (3 * z));
+    }
+    out[0] = 0x26u; /* Official Vibration */
+    out[1] = (uint8_t)(active & 0xFFu);
+    out[2] = (uint8_t)((active >> 8) & 0xFFu);
+    out[3] = (uint8_t)(amps & 0xFFu);
+    out[4] = (uint8_t)((amps >> 8) & 0xFFu);
+    out[5] = (uint8_t)((amps >> 16) & 0xFFu);
+    out[6] = (uint8_t)((amps >> 24) & 0xFFu);
+    out[9] = freq_hz;
+}
+
+static void send_dualsense_triggers(SDL_Gamepad *gp, const uint8_t left[11], const uint8_t right[11], bool force) {
+    if (!gp || !g_diag.cap_adaptive_triggers) return;
+    if (!force && g_trig_has_sent &&
+        memcmp(left, g_last_trig_l, 11) == 0 &&
+        memcmp(right, g_last_trig_r, 11) == 0) {
+        return;
+    }
+
+    DS5EffectsPacket pkt = {};
+    /* Only set trigger enable bits (0x04 = right, 0x08 = left); leaving rumble & LED bits
+     * zero ensures DualSense firmware keeps current rumble & lightbar state untouched. */
+    pkt.ucEnableBits1 = 0x04u | 0x08u;
+    memcpy(pkt.rgucRightTriggerEffect, right, 11);
+    memcpy(pkt.rgucLeftTriggerEffect,  left,  11);
+
+    if (SDL_SendGamepadEffect(gp, &pkt, (int)sizeof(pkt))) {
+        memcpy(g_last_trig_l, left,  11);
+        memcpy(g_last_trig_r, right, 11);
+        g_trig_has_sent = true;
+    } else {
+        fprintf(stderr, "[dualsense] SDL_SendGamepadEffect failed (%s); disabling adaptive triggers for this pad\n",
+                SDL_GetError());
+        g_diag.cap_adaptive_triggers = false;
+        bayo_overlay_mark_dirty();
+    }
+}
+
+static void update_xbox_trigger_rumble(SDL_Gamepad *gp, const GameStateSnap &gs,
+                                       int charge_step, uint64_t t_ms) {
+    if (!gp || !g_diag.cap_trigger_rumble) return;
+
+    uint16_t tl = 0, tr = 0;
+    if (g_window_focused && g_trigger_strength != BAYO_TRIGGERS_OFF &&
+        gs.in_gameplay && !gs.paused) {
+        float mul = (g_trigger_strength == BAYO_TRIGGERS_LIGHT) ? 0.45f
+                  : ((g_trigger_strength == BAYO_TRIGGERS_STRONG) ? 1.0f : 0.72f);
+        if (t_ms < g_wt_trig_snap_until) {
+            tl = (uint16_t)(28000.0f * mul);
+            tr = (uint16_t)(42000.0f * mul);
+        } else if (gs.rapid_type != 0) {
+            tl = tr = (uint16_t)(30000.0f * mul);
+        } else if (gs.bat_within > 0.0f) {
+            tr = (uint16_t)(36000.0f * mul);
+        } else if (charge_step > 0) {
+            uint16_t v = (uint16_t)((12000.0f + 9000.0f * (float)charge_step) * mul);
+            tl = tr = v;
+        }
+    }
+
+    if (tl == 0 && tr == 0) {
+        if (g_last_xtrig_l == 0 && g_last_xtrig_r == 0) return;
+        SDL_RumbleGamepadTriggers(gp, 0, 0, 0);
+        g_last_xtrig_l = g_last_xtrig_r = 0;
+        g_last_xtrig_sent_ms = t_ms;
+        return;
+    }
+    if (tl == g_last_xtrig_l && tr == g_last_xtrig_r && (t_ms - g_last_xtrig_sent_ms) < 100ull) {
+        return;
+    }
+    SDL_RumbleGamepadTriggers(gp, tl, tr, 200);
+    g_last_xtrig_l = tl;
+    g_last_xtrig_r = tr;
+    g_last_xtrig_sent_ms = t_ms;
+}
+
+static void update_triggers(SDL_Gamepad *gp, const GameStateSnap &gs,
+                            bool wt_just_started, uint64_t t_ms) {
+    if (!gp || (!g_diag.cap_adaptive_triggers && !g_diag.cap_trigger_rumble)) return;
+
+    if (wt_just_started) {
+        g_wt_trig_start_ms   = t_ms;
+        g_wt_trig_snap_until = t_ms + 260ull;
+    }
+
+    /* Detect heavy / weapon attack hold-charge (holding Punch/Triangle or Kick/Circle
+     * or active Dodge-Offset limb shooting during gameplay). */
+    int charge_step = 0;
+    bool holding_atk = gs.in_gameplay && !gs.paused && g_window_focused &&
+                       (SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_NORTH) ||
+                        SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_EAST)  ||
+                        gs.limb_shooting);
+    if (holding_atk) {
+        if (g_charge_hold_start == 0) g_charge_hold_start = t_ms;
+        uint64_t held = t_ms - g_charge_hold_start;
+        if (held >= 900ull)      charge_step = 3;
+        else if (held >= 520ull) charge_step = 2;
+        else if (held >= 200ull) charge_step = 1;
+    } else {
+        g_charge_hold_start = 0;
+    }
+
+    if (!g_diag.cap_adaptive_triggers) {
+        update_xbox_trigger_rumble(gp, gs, charge_step, t_ms);
+        return;
+    }
+
+    uint8_t left[11], right[11];
+    trig_encode_off(left);
+    trig_encode_off(right);
+
+    if (g_trigger_strength == BAYO_TRIGGERS_OFF || !g_window_focused ||
+        bayo_overlay_is_open() || gs.cutscene || gs.death_screen) {
+        /* Neutral zero-resistance triggers */
+        if (g_trig_has_sent) {
+            send_dualsense_triggers(gp, left, right, false);
+        }
+        return;
+    }
+
+    if (gs.paused || gs.menu_or_load || !gs.in_gameplay) {
+        /* Gentle stiff guard in menus & pause screens */
+        trig_encode_feedback(left,  2, 2);
+        trig_encode_feedback(right, 2, 2);
+    } else if (t_ms < g_wt_trig_snap_until) {
+        /* Witch Time activation: 90ms crisp zero-resistance snap-release, then resonant pulse */
+        if ((t_ms - g_wt_trig_start_ms) < 90ull) {
+            trig_encode_off(left);
+            trig_encode_off(right);
+        } else {
+            trig_encode_off(left);
+            trig_encode_vibration(right, 1, 3, 22);
+        }
+    } else if (gs.rapid_type != 0) {
+        /* Torture Attack / Climax mash QTE: rhythmic trigger vibration */
+        trig_encode_vibration(left,  1, 4, 24);
+        trig_encode_vibration(right, 1, 4, 24);
+    } else if (charge_step > 0) {
+        /* Heavy attack / weapon charge ramp (L2 + R2 so Dodge Offset feels weighty) */
+        int force = 2 * charge_step; /* 2, 4, 6 */
+        trig_encode_feedback(left,  2, force);
+        trig_encode_feedback(right, 2, force);
+    } else if (gs.bat_within > 0.0f) {
+        /* Bat Within / perfect dodge timing window: crisp high-snap detent on R2 */
+        trig_encode_weapon(left,  2, 4, 3);
+        trig_encode_weapon(right, 2, 5, 6);
+    } else if (gs.in_combat) {
+        /* Combat: L2 = crisp weapon-set switch click; R2 = crisp dodge click,
+         * stepping to firmer resistance at dodgeCount >= 4 (5th-dodge penalty warning). */
+        trig_encode_weapon(left, 2, 4, (gs.magic >= 800.0f) ? 4 : 3);
+        if (gs.dodge_count >= 4) {
+            trig_encode_feedback(right, 2, 6);
+        } else {
+            trig_encode_weapon(right, 2, 4, 4);
+        }
+    } else {
+        /* Exploration: light mechanical clicks on L2 (weapon swap) and R2 (dodge/panther) */
+        trig_encode_weapon(left,  2, 4, 2);
+        trig_encode_weapon(right, 2, 4, 2);
+    }
+
+    send_dualsense_triggers(gp, left, right, false);
+}
+
 static const char *conn_state_str(SDL_JoystickConnectionState cs) {
     switch (cs) {
         case SDL_JOYSTICK_CONNECTION_WIRED:    return "Wired USB";
@@ -407,21 +642,42 @@ static void reset_controller_neutral(SDL_Gamepad *gp, bool restoring_exit) {
         g_last_rumble_hi = 0;
         g_last_rumble_sent_ms = 0;
     }
-    if (g_diag.cap_trigger_rumble) {
+    if (g_diag.cap_trigger_rumble && (g_last_xtrig_l || g_last_xtrig_r)) {
         SDL_RumbleGamepadTriggers(gp, 0, 0, 0);
+        g_last_xtrig_l = 0;
+        g_last_xtrig_r = 0;
+        g_last_xtrig_sent_ms = 0;
     }
-    /* Restore neutral lightbar color if requested and supported. */
-    if (g_diag.cap_rgb_led && restoring_exit && g_restore_on_exit && g_led_has_sent) {
-        bool restored = false;
-        if (g_diag.is_dualsense) {
-            /* Ask DualSense firmware to reset LED to PlayStation default blue. */
-            DS5EffectsPacket pkt = {};
-            pkt.ucEnableBits2 = 0x08u; /* LED reset */
-            restored = SDL_SendGamepadEffect(gp, &pkt, (int)sizeof(pkt));
+    /* Release adaptive triggers (0x05 Off) and optionally reset DualSense LED in one
+     * atomic HID report so shutdown flushes reliably even over Bluetooth. */
+    bool need_trig_off = g_diag.cap_adaptive_triggers && g_trig_has_sent;
+    bool need_led_rst  = g_diag.cap_rgb_led && restoring_exit && g_restore_on_exit && g_led_has_sent;
+
+    if (g_diag.is_dualsense && (need_trig_off || need_led_rst)) {
+        DS5EffectsPacket pkt = {};
+        uint8_t off_block[11];
+        trig_encode_off(off_block);
+        if (need_trig_off) {
+            pkt.ucEnableBits1 = 0x04u | 0x08u;
+            memcpy(pkt.rgucRightTriggerEffect, off_block, 11);
+            memcpy(pkt.rgucLeftTriggerEffect,  off_block, 11);
         }
-        if (!restored) {
-            SDL_SetGamepadLED(gp, 0x00, 0x00, 0x40);
+        if (need_led_rst) {
+            pkt.ucEnableBits2 = 0x08u; /* Sony native LED reset */
         }
+        bool ok = SDL_SendGamepadEffect(gp, &pkt, (int)sizeof(pkt));
+        if (need_trig_off && ok) {
+            memcpy(g_last_trig_l, off_block, 11);
+            memcpy(g_last_trig_r, off_block, 11);
+            if (restoring_exit) g_trig_has_sent = false;
+        }
+        if (need_led_rst) {
+            if (!ok) SDL_SetGamepadLED(gp, 0x00, 0x00, 0x40);
+            g_led_has_sent = false;
+            g_led_force_sync = true;
+        }
+    } else if (need_led_rst) {
+        SDL_SetGamepadLED(gp, 0x00, 0x00, 0x40);
         g_led_has_sent = false;
         g_led_force_sync = true;
     } else if (g_diag.cap_rgb_led && !restoring_exit) {
@@ -459,6 +715,15 @@ extern "C" void bayo_ds_on_connect(SDL_Gamepad *gp) {
     g_prev_witch_time = false;
     g_wt_flash_until_ms = 0;
     g_last_tick_ms = 0;
+    g_trig_has_sent = false;
+    memset(g_last_trig_l, 0, sizeof(g_last_trig_l));
+    memset(g_last_trig_r, 0, sizeof(g_last_trig_r));
+    g_wt_trig_start_ms = 0;
+    g_wt_trig_snap_until = 0;
+    g_charge_hold_start = 0;
+    g_last_xtrig_l = 0;
+    g_last_xtrig_r = 0;
+    g_last_xtrig_sent_ms = 0;
     memset(&g_diag, 0, sizeof(g_diag));
     g_diag.connected = true;
     g_diag.battery_percent = -1;
@@ -552,6 +817,7 @@ extern "C" void bayo_ds_tick(SDL_Gamepad *gp) {
     g_prev_witch_time = wt_active;
 
     update_lightbar(gp, gs, wt_active, wt_just_started, t);
+    update_triggers(gp, gs, wt_just_started, t);
 }
 
 extern "C" void bayo_ds_shutdown(void) {
@@ -662,6 +928,17 @@ extern "C" void bayo_ds_set_restore_on_exit(bool enabled) {
 extern "C" int  bayo_ds_get_trigger_strength(void) { return g_trigger_strength; }
 extern "C" void bayo_ds_set_trigger_strength(int level) {
     g_trigger_strength = clamp_int(level, 0, BAYO_TRIGGERS_COUNT - 1);
+    if (g_trigger_strength == BAYO_TRIGGERS_OFF && g_active_gp) {
+        if (g_diag.cap_adaptive_triggers && g_trig_has_sent) {
+            uint8_t off_block[11];
+            trig_encode_off(off_block);
+            send_dualsense_triggers(g_active_gp, off_block, off_block, true);
+        }
+        if (g_diag.cap_trigger_rumble && (g_last_xtrig_l || g_last_xtrig_r)) {
+            SDL_RumbleGamepadTriggers(g_active_gp, 0, 0, 0);
+            g_last_xtrig_l = g_last_xtrig_r = 0;
+        }
+    }
 }
 
 extern "C" const char *bayo_ds_lightbar_mode_name(int mode) {
