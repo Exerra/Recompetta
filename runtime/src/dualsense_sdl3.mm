@@ -803,7 +803,7 @@ extern "C" void bayo_ds_on_focus_changed(bool focused) {
 }
 
 extern "C" void bayo_ds_tick(SDL_Gamepad *gp) {
-    if (!gp || !g_diag.connected) return;
+    if (!gp || !g_diag.connected || g_shutdown_done) return;
     if (gp != g_active_gp) {
         bayo_ds_on_connect(gp);
     }
@@ -849,10 +849,11 @@ extern "C" void bayo_ds_shutdown(void) {
         SDL_Delay(20);
     }
     g_active_gp = NULL;
+    g_diag.connected = false;
 }
 
 extern "C" void bayo_ds_apply_rumble(SDL_Gamepad *gp, uint16_t lo, uint16_t hi) {
-    if (!gp || !g_diag.cap_rumble) return;
+    if (!gp || !g_diag.cap_rumble || g_shutdown_done) return;
 
     uint16_t s_lo = 0, s_hi = 0;
     if (g_window_focused && g_rumble_pct > 0 && (lo || hi)) {
