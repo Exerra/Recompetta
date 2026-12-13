@@ -355,6 +355,7 @@ struct D3D9Device {
     bool          bb_cleared_this_frame;
 
     u32 rs[256];       /* D3DRENDERSTATE values */
+    float clip_plane0[4]; /* SetClipPlane(0), active while D3DRS_CLIPPLANEENABLE (152) bit 0 is set */
     u32 samp[20][16];  /* D3DSAMPLERSTATE values */
     u32 vp_x, vp_y, vp_w, vp_h;
     float vp_minz, vp_maxz;
@@ -378,7 +379,9 @@ struct D3D9Device {
     u64                        enc_bf;
     MTLViewport                enc_vp;
     MTLScissorRect             enc_sc;
+    float                      enc_vs_fixup[8]; /* [0..3]=half_px, [4..7]=clip_plane0 */
     bool                       enc_vp_valid;
+    bool                       enc_vs_fixup_valid;
     bool                       enc_sc_valid;
     bool                       enc_dummy_bound;
     bool                       enc_vs_consts_clean;
@@ -616,6 +619,7 @@ static void dev_ensure_encoder(D3D9Device *d) {
     d->enc_stencil_ref = 0xFFFFFFFFu;
     d->enc_bf = 0x100000000ull;
     d->enc_vp_valid = false;
+    d->enc_vs_fixup_valid = false;
     d->enc_sc_valid = false;
     d->enc_dummy_bound = false;
     d->enc_vs_consts_clean = false;
@@ -1076,19 +1080,28 @@ static void dev_bind_draw_state(D3D9Device *d, u32 num_streams_used) {
     if (vp.height <= 0) vp.height = rt_h;
     if (!d->enc_vp_valid || memcmp(&vp, &d->enc_vp, sizeof(vp)) != 0) {
         [d->cur_enc setViewport:vp];
-        /* D3D9 pixel centers are at integers (0..W-1); Metal's are at half-integers (0.5..W-0.5).
-         * Shifting clip-space XY by (+0.999/vp.w, -0.999/vp.h) * w aligns D3D9-offset quads (such as
-         * 32x32 environment lighting cubemaps using -1.03125..+0.96875) so column W-1 & row H-1 are
-         * covered instead of staying black, while keeping un-offset [-1, 1] quads safe from float
-         * rounding dropping column 0 / row 0 under Metal's top-left fill rule. */
-        float half_px[4] = {
-            vp.width  > 0.0 ? ( 0.999f / (float)vp.width)  : 0.0f,
-            vp.height > 0.0 ? (-0.999f / (float)vp.height) : 0.0f,
-            0.0f, 0.0f
-        };
-        [d->cur_enc setVertexBytes:half_px length:sizeof(half_px) atIndex:13];
         d->enc_vp = vp;
         d->enc_vp_valid = true;
+    }
+    /* D3D9 pixel centers are at integers (0..W-1); Metal's are at half-integers (0.5..W-0.5).
+     * Shifting clip-space XY by (+0.999/vp.w, -0.999/vp.h) * w aligns D3D9-offset quads (such as
+     * 32x32 environment lighting cubemaps using -1.03125..+0.96875) so column W-1 & row H-1 are
+     * covered instead of staying black, while keeping un-offset [-1, 1] quads safe from float
+     * rounding dropping column 0 / row 0 under Metal's top-left fill rule.
+     * Pack D3D9 user clip plane 0 (SetClipPlane + D3DRS_CLIPPLANEENABLE bit 0) alongside it. */
+    float vs_fixup[8] = {
+        vp.width  > 0.0 ? ( 0.999f / (float)vp.width)  : 0.0f,
+        vp.height > 0.0 ? (-0.999f / (float)vp.height) : 0.0f,
+        0.0f, 0.0f,
+        0.0f, 0.0f, 0.0f, 0.0f
+    };
+    if (d->rs[152] & 1u) {
+        memcpy(&vs_fixup[4], d->clip_plane0, sizeof(d->clip_plane0));
+    }
+    if (!d->enc_vs_fixup_valid || memcmp(vs_fixup, d->enc_vs_fixup, sizeof(vs_fixup)) != 0) {
+        [d->cur_enc setVertexBytes:vs_fixup length:sizeof(vs_fixup) atIndex:13];
+        memcpy(d->enc_vs_fixup, vs_fixup, sizeof(vs_fixup));
+        d->enc_vs_fixup_valid = true;
     }
 
     /* Scissor rect (D3DRS_SCISSORTESTENABLE = 174) */
@@ -2271,6 +2284,22 @@ static void dev_GetViewport(XCtx *c, void *u) {
         MF32(vp + 16) = d->vp_minz; MF32(vp + 20) = d->vp_maxz;
     }
     ret_stdcall(c, 0, 8);
+}
+static void dev_SetClipPlane(XCtx *c, void *u) {
+    D3D9Device *d = (D3D9Device *)u;
+    u32 idx = g_arg(c, 1), plane_va = g_arg(c, 2);
+    if (d && plane_va && idx == 0) {
+        memcpy(d->clip_plane0, gptr(plane_va), sizeof(d->clip_plane0));
+    }
+    ret_stdcall(c, 0, 12);
+}
+static void dev_GetClipPlane(XCtx *c, void *u) {
+    D3D9Device *d = (D3D9Device *)u;
+    u32 idx = g_arg(c, 1), out_va = g_arg(c, 2);
+    if (d && out_va && idx == 0) {
+        memcpy(gptr(out_va), d->clip_plane0, sizeof(d->clip_plane0));
+    }
+    ret_stdcall(c, 0, 12);
 }
 static void dev_SetRenderState(XCtx *c, void *u) {
     D3D9Device *d = (D3D9Device *)u;
@@ -3525,8 +3554,8 @@ static D3D9Device *create_metal_d3d9_device(void) {
     vt[52]  = c_ok12; /* GetLight */
     vt[53]  = c_ok12; /* LightEnable */
     vt[54]  = c_ok12; /* GetLightEnable */
-    vt[55]  = c_ok12; /* SetClipPlane */
-    vt[56]  = c_ok12; /* GetClipPlane */
+    vt[55]  = dev_SetClipPlane;
+    vt[56]  = dev_GetClipPlane;
     vt[57]  = dev_SetRenderState;
     vt[58]  = dev_GetRenderState;
     vt[59]  = c_ok12; /* CreateStateBlock */

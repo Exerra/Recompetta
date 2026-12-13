@@ -274,7 +274,7 @@ def translate_shader(blob: bytes, is_ps: bool, fn_name: str):
         # Vertex shader signature
         lines.append(f"vertex BayoVSOut {fn_name}(")
         lines.append("    BayoVSIn in [[stage_in]],")
-        lines.append("    constant float4 &d3d9_half_px [[buffer(13)]],")
+        lines.append("    constant BayoVSFixup &d3d9_fixup [[buffer(13)]],")
         lines.append("    constant BayoVSConsts &u [[buffer(15)]],")
         # VS samplers (if texldl used)
         if samplers:
@@ -306,7 +306,7 @@ def translate_shader(blob: bytes, is_ps: bool, fn_name: str):
         # Pixel shader signature
         ret_ty = "BayoPSOutDepth" if writes_depth else "BayoPSOut"
         lines.append(f"fragment {ret_ty} {fn_name}(")
-        lines.append("    BayoVSOut in [[stage_in]],")
+        lines.append("    BayoPSIn in [[stage_in]],")
         lines.append("    bool front_facing [[front_facing]],")
         lines.append("    constant BayoPSConsts &u [[buffer(15)]],")
         for srn in sorted(samplers.keys()):
@@ -450,8 +450,11 @@ def translate_shader(blob: bytes, is_ps: bool, fn_name: str):
         for rn, (u, ui) in sorted(vs_outputs.items()):
             if u == 0 and ui == 0:
                 # D3D9 NDC Z is already [0, 1] (matches Metal!), Y is +up (matches Metal!).
+                # D3D9 user clip plane 0 (SetClipPlane + D3DRS_CLIPPLANEENABLE): tested in clip space
+                # before half-pixel shift so mirrors/windows cut away geometry behind the mirror plane.
+                lines.append(f"    out.clip0[0] = dot(o{rn}, d3d9_fixup.clip_plane);")
                 # Compensate for D3D9 integer pixel centers (0..W-1) vs Metal half-integer centers (0.5..W-0.5).
-                lines.append(f"    o{rn}.xy += o{rn}.w * d3d9_half_px.xy;")
+                lines.append(f"    o{rn}.xy += o{rn}.w * d3d9_fixup.half_px.xy;")
                 lines.append(f"    out.pos = o{rn};")
                 pos_emitted = True
             else:
@@ -505,7 +508,33 @@ struct BayoVSIn {
     float4 a19 [[attribute(19)]];
 };
 
+struct BayoVSFixup {
+    float4 half_px;
+    float4 clip_plane;
+};
+
 struct BayoVSOut {
+    float4 pos [[position]];
+    float  clip0 [[clip_distance]][1];
+    float4 v0;
+    float4 v1;
+    float4 v2;
+    float4 v3;
+    float4 v4;
+    float4 v5;
+    float4 v6;
+    float4 v7;
+    float4 v8;
+    float4 v9;
+    float4 v10;
+    float4 v11;
+    float4 v12;
+    float4 v13;
+    float4 v14;
+    float4 v15;
+};
+
+struct BayoPSIn {
     float4 pos [[position]];
     float4 v0;
     float4 v1;
@@ -555,7 +584,7 @@ struct BayoPSConsts {
 // Built-in fixed-function / fallback passthrough shaders for screen quads & UI
 vertex BayoVSOut bayo_ff_vs(
     BayoVSIn in [[stage_in]],
-    constant float4 &d3d9_half_px [[buffer(13)]],
+    constant BayoVSFixup &d3d9_fixup [[buffer(13)]],
     constant BayoVSConsts &u [[buffer(15)]]
 ) {
     BayoVSOut out = {};
@@ -566,14 +595,15 @@ vertex BayoVSOut bayo_ff_vs(
     } else {
         out.pos = p;
     }
-    out.pos.xy += out.pos.w * d3d9_half_px.xy;
+    out.clip0[0] = dot(out.pos, d3d9_fixup.clip_plane);
+    out.pos.xy += out.pos.w * d3d9_fixup.half_px.xy;
     out.v0  = in.a9;
     out.v12 = in.a7;
     return out;
 }
 
 fragment BayoPSOut bayo_ff_ps(
-    BayoVSOut in [[stage_in]],
+    BayoPSIn in [[stage_in]],
     constant BayoPSConsts &u [[buffer(15)]],
     texture2d<float> tex_0 [[texture(0)]],
     sampler samp_0 [[sampler(0)]]
@@ -613,17 +643,18 @@ static inline float4 bayo_mul_mat(float4 v, constant float4 *m) {
 // HwShaderPF.fx (flat polygon / full-screen fade & tint overlay: c54=ViewProj, c58=World, c62=MatrialColor)
 vertex BayoVSOut fx_pf_vs(
     BayoVSIn in [[stage_in]],
-    constant float4 &d3d9_half_px [[buffer(13)]],
+    constant BayoVSFixup &d3d9_fixup [[buffer(13)]],
     constant BayoVSConsts &u [[buffer(15)]]
 ) {
     BayoVSOut out = {};
     float4 wp = bayo_mul_mat(in.a0, &u.c[58]);
     out.pos   = bayo_mul_mat(wp, &u.c[54]);
-    out.pos.xy += out.pos.w * d3d9_half_px.xy;
+    out.clip0[0] = dot(out.pos, d3d9_fixup.clip_plane);
+    out.pos.xy += out.pos.w * d3d9_fixup.half_px.xy;
     return out;
 }
 
-fragment BayoPSOut fx_pf_ps(BayoVSOut in [[stage_in]], constant BayoPSConsts &u [[buffer(15)]]) {
+fragment BayoPSOut fx_pf_ps(BayoPSIn in [[stage_in]], constant BayoPSConsts &u [[buffer(15)]]) {
     BayoPSOut out = {};
     out.c0 = u.c[62];
     return out;
@@ -632,14 +663,15 @@ fragment BayoPSOut fx_pf_ps(BayoVSOut in [[stage_in]], constant BayoPSConsts &u 
 // HwShaderPFV.fx (flat polygon with barycentric wireframe outline: c54=ViewProj, c58=World, c62=MatrialColor, c63=OutLineColor)
 vertex BayoVSOut fx_pfv_vs(
     BayoVSIn in [[stage_in]],
-    constant float4 &d3d9_half_px [[buffer(13)]],
+    constant BayoVSFixup &d3d9_fixup [[buffer(13)]],
     constant BayoVSConsts &u [[buffer(15)]]
 ) {
     BayoVSOut out = {};
     float4 tp = float4(in.a0.xyz, 1.0f);
     float4 wp = bayo_mul_mat(tp, &u.c[58]);
     out.pos   = bayo_mul_mat(wp, &u.c[54]);
-    out.pos.xy += out.pos.w * d3d9_half_px.xy;
+    out.clip0[0] = dot(out.pos, d3d9_fixup.clip_plane);
+    out.pos.xy += out.pos.w * d3d9_fixup.half_px.xy;
     out.v1    = out.pos;
     if (in.a0.w > 1.5f)      out.v0 = float4(0.0f, 0.0f, 1.0f, 1.0f);
     else if (in.a0.w > 0.5f) out.v0 = float4(0.0f, 1.0f, 0.0f, 1.0f);
@@ -647,7 +679,7 @@ vertex BayoVSOut fx_pfv_vs(
     return out;
 }
 
-fragment BayoPSOut fx_pfv_ps(BayoVSOut in [[stage_in]], constant BayoPSConsts &u [[buffer(15)]]) {
+fragment BayoPSOut fx_pfv_ps(BayoPSIn in [[stage_in]], constant BayoPSConsts &u [[buffer(15)]]) {
     BayoPSOut out = {};
     float a = in.v0.r + in.v0.g;
     float b = in.v0.g + in.v0.b;
@@ -665,19 +697,20 @@ fragment BayoPSOut fx_pfv_ps(BayoVSOut in [[stage_in]], constant BayoPSConsts &u
 // HwShaderPFT.fx (textured flat polygon: c54=ViewProj, c58=World, c62=MatrialColor, s0=g_Sampler0)
 vertex BayoVSOut fx_pft_vs(
     BayoVSIn in [[stage_in]],
-    constant float4 &d3d9_half_px [[buffer(13)]],
+    constant BayoVSFixup &d3d9_fixup [[buffer(13)]],
     constant BayoVSConsts &u [[buffer(15)]]
 ) {
     BayoVSOut out = {};
     float4 wp = bayo_mul_mat(in.a0, &u.c[58]);
     out.pos   = bayo_mul_mat(wp, &u.c[54]);
-    out.pos.xy += out.pos.w * d3d9_half_px.xy;
+    out.clip0[0] = dot(out.pos, d3d9_fixup.clip_plane);
+    out.pos.xy += out.pos.w * d3d9_fixup.half_px.xy;
     out.v0    = in.a9;
     return out;
 }
 
 fragment BayoPSOut fx_pft_ps(
-    BayoVSOut in [[stage_in]],
+    BayoPSIn in [[stage_in]],
     constant BayoPSConsts &u [[buffer(15)]],
     texture2d<float> tex_0 [[texture(0)]],
     sampler samp_0 [[sampler(0)]]
@@ -690,19 +723,20 @@ fragment BayoPSOut fx_pft_ps(
 // HwShaderCharacter.fx (textured glyph/font quad: c54=ViewProj, c58=World, c62=MatrialColor, c63=UVPos)
 vertex BayoVSOut fx_char_vs(
     BayoVSIn in [[stage_in]],
-    constant float4 &d3d9_half_px [[buffer(13)]],
+    constant BayoVSFixup &d3d9_fixup [[buffer(13)]],
     constant BayoVSConsts &u [[buffer(15)]]
 ) {
     BayoVSOut out = {};
     float4 wp = bayo_mul_mat(in.a0, &u.c[58]);
     out.pos   = bayo_mul_mat(wp, &u.c[54]);
-    out.pos.xy += out.pos.w * d3d9_half_px.xy;
+    out.clip0[0] = dot(out.pos, d3d9_fixup.clip_plane);
+    out.pos.xy += out.pos.w * d3d9_fixup.half_px.xy;
     out.v0    = float4(u.c[63].x + u.c[63].z * in.a0.x, u.c[63].y + u.c[63].w * in.a0.y, 0.0f, 1.0f);
     return out;
 }
 
 fragment BayoPSOut fx_char_ps(
-    BayoVSOut in [[stage_in]],
+    BayoPSIn in [[stage_in]],
     constant BayoPSConsts &u [[buffer(15)]],
     texture2d<float> tex_0 [[texture(0)]],
     sampler samp_0 [[sampler(0)]]
