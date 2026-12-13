@@ -67,6 +67,7 @@ enum GfxRowId {
     GROW_FOV,
     GROW_HIDE_HUD,
     GROW_DISABLE_GRADIENT,
+    GROW_CUTSCENES_60FPS,
     GFX_ROW_COUNT
 };
 
@@ -254,6 +255,11 @@ static void row_adjust(int row, int dir) {
                 break;
             case GROW_DISABLE_GRADIENT:
                 bayo_fixes_set_disable_gradient(bayo_fixes_get_disable_gradient() ? 0 : 1);
+                bayo_config_save();
+                g_dirty = true;
+                break;
+            case GROW_CUTSCENES_60FPS:
+                bayo_fixes_set_cutscenes_60fps(!bayo_fixes_get_cutscenes_60fps());
                 bayo_config_save();
                 g_dirty = true;
                 break;
@@ -634,6 +640,7 @@ static void redraw_card_texture(id<MTLDevice> dev) {
         int fov = bayo_fixes_get_fov_deg();
         bool hide_hud = bayo_fixes_get_hide_hud();
         bool no_grad = bayo_fixes_get_disable_gradient() != 0;
+        bool cs60 = bayo_fixes_get_cutscenes_60fps();
 
         NSString *dofVal = [NSString stringWithUTF8String:bayo_fixes_dof_mode_name(dof)];
         NSString *shVal  = [NSString stringWithUTF8String:bayo_fixes_shadow_filter_name(sh)];
@@ -641,6 +648,7 @@ static void redraw_card_texture(id<MTLDevice> dev) {
         NSString *fovVal = (fov == 0) ? @"Default" : [NSString stringWithFormat:@"%d°", fov];
         NSString *hudVal = hide_hud ? @"ON" : @"OFF";
         NSString *gradVal = no_grad ? @"ON" : @"OFF";
+        NSString *cs60Val = cs60 ? @"ON" : @"OFF";
 
         NSString *labels[GFX_ROW_COUNT] = {
             @"DoF / Bloom Resolution",
@@ -649,9 +657,10 @@ static void redraw_card_texture(id<MTLDevice> dev) {
             @"Camera Field of View",
             @"Hide Gameplay HUD",
             @"Disable Scene Gradient",
+            @"60 FPS Cutscenes",
         };
         NSString *values[GFX_ROW_COUNT] = {
-            dofVal, shVal, skipVal, fovVal, hudVal, gradVal
+            dofVal, shVal, skipVal, fovVal, hudVal, gradVal, cs60Val
         };
 
         const CGFloat rowStartY = 152;
@@ -685,6 +694,7 @@ static void redraw_card_texture(id<MTLDevice> dev) {
             else if (r == GROW_FOV && fov > 0) vc = onCol;
             else if (r == GROW_HIDE_HUD) vc = hide_hud ? onCol : offCol;
             else if (r == GROW_DISABLE_GRADIENT) vc = no_grad ? onCol : offCol;
+            else if (r == GROW_CUTSCENES_60FPS) vc = cs60 ? onCol : offCol;
 
             NSString *valDisplay = [NSString stringWithFormat:@"‹   %@   ›", values[r]];
             draw_text_ns(valDisplay, CGRectMake(pill.origin.x + 8, y + 17, pill.size.width - 16, 30),
@@ -698,6 +708,7 @@ static void redraw_card_texture(id<MTLDevice> dev) {
             @"Overrides vertical gameplay camera FOV live (45°–90°). Set to Default to restore original Bayonetta camera framing.",
             @"Hides the in-game health bar, magic gauge, and combo HUD (GRAPHIC_NO_DISP_HUD) for clean screenshots or immersive play.",
             @"Removes the screen-space colour gradient overlay drawn over the 3D scene (BayoHook's Disable Gradient).",
+            @"Prevents Bayonetta from dropping cutscenes to 30 FPS (also applies in Stock 60 FPS mode; HRR mode already paces cutscenes smoothly).",
         };
         descStr = descs[(g_sel >= 0 && g_sel < GFX_ROW_COUNT) ? g_sel : 0];
     } else if (g_tab == TAB_CONTROLLER) {
@@ -1051,6 +1062,8 @@ extern "C" void bayo_config_load(void) {
             bayo_fixes_set_hide_hud(atoi(v) != 0);
         } else if (strcmp(k, "disable_gradient") == 0) {
             bayo_fixes_set_disable_gradient(atoi(v) != 0 ? 1 : 0);
+        } else if (strcmp(k, "cutscenes_60fps") == 0) {
+            bayo_fixes_set_cutscenes_60fps(atoi(v) != 0);
         }
     }
     fclose(f);
@@ -1107,6 +1120,7 @@ extern "C" void bayo_config_save(void) {
     fprintf(f, "fov_deg=%d\n", bayo_fixes_get_fov_deg());
     fprintf(f, "hide_hud=%d\n", bayo_fixes_get_hide_hud() ? 1 : 0);
     fprintf(f, "disable_gradient=%d\n", bayo_fixes_get_disable_gradient() ? 1 : 0);
+    fprintf(f, "cutscenes_60fps=%d\n", bayo_fixes_get_cutscenes_60fps() ? 1 : 0);
     fclose(f);
     rename(tmp, path);
 }

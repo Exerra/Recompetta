@@ -63,6 +63,10 @@ void        bayo_fixes_set_hide_hud(bool enabled);
 int         bayo_fixes_get_disable_gradient(void);
 void        bayo_fixes_set_disable_gradient(int enabled);
 
+/* 60 FPS Cutscenes (BayoHook: prevents Bayonetta from setting FLAG_SYSTEM_30FPS 0x200000) */
+bool        bayo_fixes_get_cutscenes_60fps(void);
+void        bayo_fixes_set_cutscenes_60fps(bool enabled);
+
 #ifdef __cplusplus
 }
 #endif

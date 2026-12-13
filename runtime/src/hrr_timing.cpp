@@ -14,6 +14,7 @@
  *    timer coalescing never injects 10-30 ms frame-time spikes.
  */
 #include "bayo_hrr.h"
+#include "bayo_fixes.h"
 #include "bayo_rt.h"
 
 #include <mach/mach_time.h>
@@ -793,6 +794,9 @@ int bayo_hrr_on_event_thirty_start(void) {
         g_cutscene.SetAtTarget();
         return 1; /* Intercepted: do NOT set STA_THIRTY_FPS on guest flags */
     }
+    if (bayo_fixes_get_cutscenes_60fps()) {
+        return 1; /* BayoHook 60 FPS Cutscenes: keep 60 FPS even in Stock 60 Hz mode */
+    }
     return 0;
 }
 
@@ -810,6 +814,9 @@ int bayo_hrr_on_thirty_fps_request(void) {
     if (g_own_cutscenes.load(std::memory_order_acquire)) {
         g_struggle.SetAtTarget();
         return 1; /* Intercepted: handle via StruggleRecord */
+    }
+    if (bayo_fixes_get_cutscenes_60fps()) {
+        return 1; /* BayoHook 60 FPS Cutscenes: suppress 30 FPS downgrade */
     }
     return 0;
 }

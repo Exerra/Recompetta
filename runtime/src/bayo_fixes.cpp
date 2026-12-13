@@ -22,6 +22,9 @@ constexpr u32 VA_CAM_GET_ACTIVE_FN   = 0x00AAA2C0u; /* thiscall(0x5b29050) -> cC
 constexpr u32 VA_CAM_REBUILD_PROJ_FN = 0x00AAB900u; /* thiscall(cCamera*) */
 constexpr u32 VA_FLAG_GRAPHIC        = 0x051ADE54u; /* PlatinumGames GRAPHIC flags */
 constexpr u32 FLAG_GRAPHIC_NO_HUD    = 0x00000004u; /* GRAPHIC_NO_DISP_HUD */
+constexpr u32 VA_FLAG_SYSTEM         = 0x051ADE24u; /* PlatinumGames SYSTEM flags */
+constexpr u32 VA_FPS_PENDING         = 0x051ADEFCu; /* Pending 30/60 FPS transition request */
+constexpr u32 FLAG_SYSTEM_30FPS      = 0x00200000u; /* 30 FPS cutscene/struggle lock bit */
 
 std::atomic<int>  g_dof_mode{ BAYO_DOF_AUTO };
 std::atomic<int>  g_shadow_filter{ BAYO_SHADOW_SHARP };
@@ -30,6 +33,7 @@ std::atomic<bool> g_skip_intro{ true };
 std::atomic<int>  g_fov_deg{ 0 }; /* 0 = Game Default, else 45..90 */
 std::atomic<bool> g_hide_hud{ false };
 std::atomic<int>  g_disable_gradient{ 0 };
+std::atomic<bool> g_cutscenes_60fps{ false };
 
 static inline bool is_valid_guest_ptr(u32 va) {
     return va >= 0x00400000u && va < 0x7F000000u && (va & 3u) == 0u;
@@ -124,12 +128,23 @@ static void apply_hide_hud(void) {
     }
 }
 
+static void apply_cutscenes_60fps(void) {
+    if (!xrc_mem || !g_cutscenes_60fps.load(std::memory_order_relaxed)) return;
+    if (M32(VA_FLAG_SYSTEM) & FLAG_SYSTEM_30FPS) {
+        __atomic_fetch_and((volatile u32 *)(xrc_mem + VA_FLAG_SYSTEM), ~FLAG_SYSTEM_30FPS, __ATOMIC_SEQ_CST);
+    }
+    if (M32(VA_FPS_PENDING) != 0u) {
+        M32(VA_FPS_PENDING) = 0u;
+    }
+}
+
 } // namespace
 
 extern "C" void bayo_fixes_on_present(XCtx *c) {
     sync_system_data_copies();
     apply_camera_fov(c);
     apply_hide_hud();
+    apply_cutscenes_60fps();
 }
 
 extern "C" int bayo_fixes_get_dof_mode(void) {
@@ -250,4 +265,12 @@ extern "C" int bayo_fixes_get_disable_gradient(void) {
 
 extern "C" void bayo_fixes_set_disable_gradient(int enabled) {
     g_disable_gradient.store(enabled ? 1 : 0, std::memory_order_relaxed);
+}
+
+extern "C" bool bayo_fixes_get_cutscenes_60fps(void) {
+    return g_cutscenes_60fps.load(std::memory_order_relaxed);
+}
+
+extern "C" void bayo_fixes_set_cutscenes_60fps(bool enabled) {
+    g_cutscenes_60fps.store(enabled, std::memory_order_relaxed);
 }
