@@ -51,6 +51,10 @@ bool        bayo_fixes_get_skip_intro(void);
 void        bayo_fixes_set_skip_intro(bool enabled);
 bool        bayo_fixes_should_hide_file(const char *path);
 
+/* Camera Field of View override (0 = Game Default, else 45..90 degrees) */
+int         bayo_fixes_get_fov_deg(void);
+void        bayo_fixes_set_fov_deg(int deg);
+
 #ifdef __cplusplus
 }
 #endif

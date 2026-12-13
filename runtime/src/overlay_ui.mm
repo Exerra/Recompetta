@@ -64,6 +64,7 @@ enum GfxRowId {
     GROW_DOF = 0,
     GROW_SHADOW,
     GROW_SKIP_INTRO,
+    GROW_FOV,
     GFX_ROW_COUNT
 };
 
@@ -230,6 +231,20 @@ static void row_adjust(int row, int dir) {
                 bayo_config_save();
                 g_dirty = true;
                 break;
+            case GROW_FOV: {
+                static const int kFovs[] = { 0, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90 };
+                static constexpr int kNumFovs = (int)(sizeof(kFovs) / sizeof(kFovs[0]));
+                int cur = bayo_fixes_get_fov_deg();
+                int idx = 0;
+                for (int i = 0; i < kNumFovs; i++) {
+                    if (kFovs[i] == cur) { idx = i; break; }
+                }
+                idx = (idx + dir + kNumFovs) % kNumFovs;
+                bayo_fixes_set_fov_deg(kFovs[idx]);
+                bayo_config_save();
+                g_dirty = true;
+                break;
+            }
             default: break;
         }
         return;
@@ -604,18 +619,21 @@ static void redraw_card_texture(id<MTLDevice> dev) {
         int dof = bayo_fixes_get_dof_mode();
         int sh  = bayo_fixes_get_shadow_filter();
         bool skip_intro = bayo_fixes_get_skip_intro();
+        int fov = bayo_fixes_get_fov_deg();
 
         NSString *dofVal = [NSString stringWithUTF8String:bayo_fixes_dof_mode_name(dof)];
         NSString *shVal  = [NSString stringWithUTF8String:bayo_fixes_shadow_filter_name(sh)];
         NSString *skipVal = skip_intro ? @"ON" : @"OFF";
+        NSString *fovVal = (fov == 0) ? @"Default" : [NSString stringWithFormat:@"%d°", fov];
 
         NSString *labels[GFX_ROW_COUNT] = {
             @"DoF / Bloom Resolution",
             @"Shadow Filter Sharpness",
             @"Skip Intro Movies",
+            @"Camera Field of View",
         };
         NSString *values[GFX_ROW_COUNT] = {
-            dofVal, shVal, skipVal
+            dofVal, shVal, skipVal, fovVal
         };
 
         const CGFloat rowStartY = 152;
@@ -646,6 +664,7 @@ static void redraw_card_texture(id<MTLDevice> dev) {
             if (r == GROW_DOF && dof == BAYO_DOF_OFF) vc = offCol;
             else if (r == GROW_SHADOW) vc = (sh == BAYO_SHADOW_SHARP) ? onCol : offCol;
             else if (r == GROW_SKIP_INTRO) vc = skip_intro ? onCol : offCol;
+            else if (r == GROW_FOV && fov > 0) vc = onCol;
 
             NSString *valDisplay = [NSString stringWithFormat:@"‹   %@   ›", values[r]];
             draw_text_ns(valDisplay, CGRectMake(pill.origin.x + 8, y + 17, pill.size.width - 16, 30),
@@ -656,6 +675,7 @@ static void redraw_card_texture(id<MTLDevice> dev) {
             @"Scales Bayonetta's hardcoded 720p DoF/Bloom pyramid (320×176 → 32×16) up to 4× for crisp Retina/4K visuals, or Off to disable DoF.",
             @"Sharp (2×) doubles the shadow blur filter render target resolution for cleaner shadow edges at high resolutions.",
             @"Skips the SEGA and PlatinumGames logo movies and opening video at boot, going straight to the title screen (takes effect next launch).",
+            @"Overrides vertical gameplay camera FOV live (45°–90°). Set to Default to restore original Bayonetta camera framing.",
         };
         descStr = descs[(g_sel >= 0 && g_sel < GFX_ROW_COUNT) ? g_sel : 0];
     } else if (g_tab == TAB_CONTROLLER) {
@@ -1003,6 +1023,8 @@ extern "C" void bayo_config_load(void) {
             bayo_fixes_set_shadow_filter(atoi(v));
         } else if (strcmp(k, "skip_intro_movies") == 0) {
             bayo_fixes_set_skip_intro(atoi(v) != 0);
+        } else if (strcmp(k, "fov_deg") == 0) {
+            bayo_fixes_set_fov_deg(atoi(v));
         }
     }
     fclose(f);
@@ -1056,6 +1078,7 @@ extern "C" void bayo_config_save(void) {
     fprintf(f, "dof_scale=%d\n", bayo_fixes_get_dof_mode());
     fprintf(f, "shadow_filter=%d\n", bayo_fixes_get_shadow_filter());
     fprintf(f, "skip_intro_movies=%d\n", bayo_fixes_get_skip_intro() ? 1 : 0);
+    fprintf(f, "fov_deg=%d\n", bayo_fixes_get_fov_deg());
     fclose(f);
     rename(tmp, path);
 }

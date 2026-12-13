@@ -17,10 +17,19 @@ constexpr u32 VA_GAMEDATA_2     = 0x05AA9AB0u; /* Secondary cGameData (Graphics 
 constexpr u32 VA_SAVE_BUSY      = 0x05BB1AC8u; /* Save manager busy flag (0 = idle) */
 constexpr u32 SYSTEM_DATA_MAGIC = 0x20090217u; /* Loaded cGameData header magic */
 
+constexpr u32 VA_CAM_MANAGER         = 0x05B29050u;
+constexpr u32 VA_CAM_GET_ACTIVE_FN   = 0x00AAA2C0u; /* thiscall(0x5b29050) -> cCamera* */
+constexpr u32 VA_CAM_REBUILD_PROJ_FN = 0x00AAB900u; /* thiscall(cCamera*) */
+
 std::atomic<int>  g_dof_mode{ BAYO_DOF_AUTO };
 std::atomic<int>  g_shadow_filter{ BAYO_SHADOW_SHARP };
 std::atomic<bool> g_rt_scale_dirty{ false };
 std::atomic<bool> g_skip_intro{ true };
+std::atomic<int>  g_fov_deg{ 0 }; /* 0 = Game Default, else 45..90 */
+
+static inline bool is_valid_guest_ptr(u32 va) {
+    return va >= 0x00400000u && va < 0x7F000000u && (va & 3u) == 0u;
+}
 
 static void sync_system_data_copies(void) {
     if (!xrc_mem) return;
@@ -60,11 +69,43 @@ static void sync_system_data_copies(void) {
     memcpy(xrc_mem + VA_GAMEDATA_2 + 0x188u, xrc_mem + VA_GAMEDATA + 0x188u, 0x690u - 0x188u);
 }
 
+static void apply_camera_fov(XCtx *c) {
+    if (!c || !xrc_mem) return;
+    static u32   fov_cam     = 0;
+    static float fov_game    = 0.0f;
+    static float fov_written = 0.0f;
+
+    int deg = g_fov_deg.load(std::memory_order_relaxed);
+    if (deg > 0) {
+        u32 cam = bayo_call_guest_thiscall(c, VA_CAM_MANAGER, VA_CAM_GET_ACTIVE_FN, 0, NULL);
+        if (is_valid_guest_ptr(cam)) {
+            float want = (float)deg * (3.14159265f / 180.0f);
+            float cur  = MF32(cam + 0x94u);
+            if (cam != fov_cam || cur != fov_written) {
+                fov_cam = cam;
+                fov_game = cur;
+            }
+            if (cur != want) {
+                MF32(cam + 0x94u) = want;
+                bayo_call_guest_thiscall(c, cam, VA_CAM_REBUILD_PROJ_FN, 0, NULL);
+            }
+            fov_written = want;
+        }
+    } else if (fov_cam != 0u) {
+        u32 cam = bayo_call_guest_thiscall(c, VA_CAM_MANAGER, VA_CAM_GET_ACTIVE_FN, 0, NULL);
+        if (cam == fov_cam && MF32(cam + 0x94u) == fov_written) {
+            MF32(cam + 0x94u) = fov_game;
+            bayo_call_guest_thiscall(c, cam, VA_CAM_REBUILD_PROJ_FN, 0, NULL);
+        }
+        fov_cam = 0u;
+    }
+}
+
 } // namespace
 
 extern "C" void bayo_fixes_on_present(XCtx *c) {
-    (void)c;
     sync_system_data_copies();
+    apply_camera_fov(c);
 }
 
 extern "C" int bayo_fixes_get_dof_mode(void) {
@@ -157,4 +198,16 @@ extern "C" bool bayo_fixes_should_hide_file(const char *path) {
         if (strcasecmp(base, kIntroMovies[i]) == 0) return true;
     }
     return false;
+}
+
+extern "C" int bayo_fixes_get_fov_deg(void) {
+    return g_fov_deg.load(std::memory_order_relaxed);
+}
+
+extern "C" void bayo_fixes_set_fov_deg(int deg) {
+    if (deg != 0) {
+        if (deg < 45) deg = 45;
+        if (deg > 90) deg = 90;
+    }
+    g_fov_deg.store(deg, std::memory_order_relaxed);
 }
