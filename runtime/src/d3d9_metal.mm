@@ -380,8 +380,11 @@ struct D3D9Device {
     MTLViewport                enc_vp;
     MTLScissorRect             enc_sc;
     float                      enc_vs_fixup[8]; /* [0..3]=half_px, [4..7]=clip_plane0 */
+    float                      enc_depth_bias;
+    float                      enc_slope_bias;
     bool                       enc_vp_valid;
     bool                       enc_vs_fixup_valid;
+    bool                       enc_depth_bias_valid;
     bool                       enc_sc_valid;
     bool                       enc_dummy_bound;
     bool                       enc_vs_consts_clean;
@@ -620,6 +623,7 @@ static void dev_ensure_encoder(D3D9Device *d) {
     d->enc_bf = 0x100000000ull;
     d->enc_vp_valid = false;
     d->enc_vs_fixup_valid = false;
+    d->enc_depth_bias_valid = false;
     d->enc_sc_valid = false;
     d->enc_dummy_bound = false;
     d->enc_vs_consts_clean = false;
@@ -1059,6 +1063,26 @@ static void dev_bind_draw_state(D3D9Device *d, u32 num_streams_used) {
     if ((u32)cull != d->enc_cull) {
         [d->cur_enc setCullMode:cull];
         d->enc_cull = (u32)cull;
+    }
+
+    /* Depth bias (D3DRS_DEPTHBIAS = 195, D3DRS_SLOPESCALEDEPTHBIAS = 175).
+     * D3D9's DEPTHBIAS is in depth units, whereas Metal's setDepthBias expects multiples of
+     * the depth format's minimum resolvable difference r (2^-23 for Depth32Float, 2^-16 for Depth16Unorm). */
+    float db_raw = 0.0f, sb_raw = 0.0f;
+    memcpy(&db_raw, &d->rs[195], 4);
+    memcpy(&sb_raw, &d->rs[175], 4);
+    float bias_scale = 8388608.0f; /* 2^23 for Depth32Float / Depth32Float_Stencil8 */
+    if (d->cur_ds && d->cur_ds->mtl) {
+        MTLPixelFormat dfmt = d->cur_ds->mtl.pixelFormat;
+        if (dfmt == MTLPixelFormatDepth16Unorm) bias_scale = 65536.0f;
+        else if (dfmt == MTLPixelFormatDepth24Unorm_Stencil8) bias_scale = 16777216.0f;
+    }
+    float db_scaled = db_raw * bias_scale;
+    if (!d->enc_depth_bias_valid || db_scaled != d->enc_depth_bias || sb_raw != d->enc_slope_bias) {
+        [d->cur_enc setDepthBias:db_scaled slopeScale:sb_raw clamp:0.0f];
+        d->enc_depth_bias = db_scaled;
+        d->enc_slope_bias = sb_raw;
+        d->enc_depth_bias_valid = true;
     }
 
     /* Viewport (aspect-ratio preserving letterbox/pillarbox fit when backbuffer != drawable) */
