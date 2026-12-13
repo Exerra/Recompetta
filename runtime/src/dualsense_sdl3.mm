@@ -129,6 +129,8 @@ bool               g_window_focused      = true;
 bool               g_atexit_registered   = false;
 bool               g_shutdown_done       = false;
 uint64_t           g_last_power_poll_ms  = 0;
+uint64_t           g_connect_time_ms     = 0;
+bool               g_bt_post_connect_sync = false;
 uint16_t           g_last_rumble_lo      = 0;
 uint16_t           g_last_rumble_hi      = 0;
 uint64_t           g_last_rumble_sent_ms = 0;
@@ -622,15 +624,24 @@ static const char *power_state_str(SDL_PowerState ps) {
 static void refresh_power_locked(SDL_Gamepad *gp, bool force) {
     if (!gp || !g_diag.connected) return;
     uint64_t t = now_ms();
-    if (!force && (t - g_last_power_poll_ms) < 2500ull) return;
+    bool unknown = (g_diag.power_state == (int)SDL_POWERSTATE_UNKNOWN ||
+                    g_diag.power_state == (int)SDL_POWERSTATE_ERROR);
+    uint64_t min_interval = unknown ? 500ull : 2500ull;
+    if (!force && (t - g_last_power_poll_ms) < min_interval) return;
     g_last_power_poll_ms = t;
 
     int pct = -1;
     SDL_PowerState ps = SDL_GetGamepadPowerInfo(gp, &pct);
     SDL_JoystickConnectionState cs = SDL_GetGamepadConnectionState(gp);
+    bool changed = (g_diag.power_state != (int)ps) ||
+                   (g_diag.battery_percent != pct) ||
+                   (g_diag.connection_state != (int)cs);
     g_diag.power_state = (int)ps;
     g_diag.battery_percent = pct;
     g_diag.connection_state = (int)cs;
+    if (changed) {
+        bayo_overlay_mark_dirty();
+    }
 }
 
 static void reset_controller_neutral(SDL_Gamepad *gp, bool restoring_exit) {
@@ -707,6 +718,9 @@ extern "C" void bayo_ds_on_connect(SDL_Gamepad *gp) {
     if (!gp) return;
     g_active_gp = gp;
     g_shutdown_done = false;
+    g_connect_time_ms = now_ms();
+    g_bt_post_connect_sync = false;
+    g_last_power_poll_ms = 0;
     g_last_rumble_lo = 0;
     g_last_rumble_hi = 0;
     g_last_rumble_sent_ms = 0;
@@ -794,9 +808,15 @@ extern "C" void bayo_ds_tick(SDL_Gamepad *gp) {
         bayo_ds_on_connect(gp);
     }
     uint64_t t = now_ms();
-    /* Power info is only refreshed on demand when the overlay is visible. */
-    if (bayo_overlay_is_open()) {
+    /* Refresh power/battery when overlay is open, or briefly after connect until BT reports arrive. */
+    if (bayo_overlay_is_open() || g_diag.power_state == (int)SDL_POWERSTATE_UNKNOWN) {
         refresh_power_locked(gp, false);
+    }
+    /* Over Bluetooth, DualSense takes ~300ms to finish its enhanced-report LED handshake;
+     * force one clean resync at 600ms so lightbar & triggers latch immediately. */
+    if (!g_bt_post_connect_sync && g_connect_time_ms != 0 && (t - g_connect_time_ms) >= 600ull) {
+        g_bt_post_connect_sync = true;
+        g_led_force_sync = true;
     }
     /* Zero HID output traffic when the attached pad has no RGB LED / trigger caps. */
     if (!g_diag.cap_rgb_led && !g_diag.cap_adaptive_triggers && !g_diag.cap_trigger_rumble) {
