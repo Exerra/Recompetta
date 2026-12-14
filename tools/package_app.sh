@@ -38,24 +38,15 @@ if [ -f "$SDL_DYLIB" ]; then
     fi
 fi
 
-# Generate Recompetta.icns from the 1024x1024 macOS app icon
-ICON_SRC="$ROOT/assets/icons/Recompetta.png"
-if [ -f "$ICON_SRC" ]; then
-    ICON_TMP="$(mktemp -d)"
-    ICONSET="$ICON_TMP/Recompetta.iconset"
-    mkdir -p "$ICONSET"
-    for sz in 16 32 128 256 512; do
-        sips -z "$sz" "$sz" "$ICON_SRC" --out "$ICONSET/icon_${sz}x${sz}.png" >/dev/null
-        sz2=$((sz * 2))
-        sips -z "$sz2" "$sz2" "$ICON_SRC" --out "$ICONSET/icon_${sz}x${sz}@2x.png" >/dev/null
-    done
-    iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/Recompetta.icns"
-    rm -rf "$ICON_TMP"
-else
-    echo "Warning: $ICON_SRC not found; packaging without app icon." >&2
+# Compile Recompetta.icon into Assets.car + Recompetta.icns (falls back to Recompetta.png)
+"$ROOT/tools/compile_app_icon.sh" "$APP/Contents/Resources" Recompetta
+
+ICON_NAME_XML=""
+if [ -f "$APP/Contents/Resources/Assets.car" ]; then
+    ICON_NAME_XML="    <key>CFBundleIconName</key><string>Recompetta</string>"
 fi
 
-cat << 'EOF' > "$APP/Contents/Info.plist"
+cat << EOF > "$APP/Contents/Info.plist"
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -63,6 +54,7 @@ cat << 'EOF' > "$APP/Contents/Info.plist"
     <key>CFBundleDevelopmentRegion</key><string>en</string>
     <key>CFBundleExecutable</key><string>BayonettaMac</string>
     <key>CFBundleIconFile</key><string>Recompetta</string>
+${ICON_NAME_XML}
     <key>CFBundleIdentifier</key><string>com.recompetta.recomp</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleName</key><string>Recompetta</string>

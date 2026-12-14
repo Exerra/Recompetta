@@ -149,7 +149,7 @@ def run_step(cmd, cwd=None, env=None, raise_stack=False):
         raise RuntimeError(f"Command failed with exit code {rc}: {cmd[0]}")
 
 
-def write_info_plist(plist_path: str, version: str = "1.0") -> None:
+def write_info_plist(plist_path: str, version: str = "1.0", has_asset_catalog: bool = False) -> None:
     info = {
         "CFBundleDevelopmentRegion": "en",
         "CFBundleExecutable": "BayonettaMac",
@@ -166,6 +166,8 @@ def write_info_plist(plist_path: str, version: str = "1.0") -> None:
         "NSSupportsAutomaticGraphicsSwitching": True,
         "GCSupportsControllerUserInteraction": True,
     }
+    if has_asset_catalog:
+        info["CFBundleIconName"] = "Recompetta"
     with open(plist_path, "wb") as f:
         plistlib.dump(info, f)
 
@@ -292,6 +294,7 @@ def build_all(game_dir: str, dest_app: str, res_dir: str, bundle_game: bool, sav
     overrides_src = os.path.join(res_dir, "overrides", "Bayonetta")
     pipeline_dir = os.path.join(res_dir, "pipeline")
     icns_src = os.path.join(res_dir, "Recompetta.icns")
+    assets_car_src = os.path.join(res_dir, "Assets.car")
 
     for req_path, label in [
         (xrc_bin, "xrc recompiler"),
@@ -495,6 +498,11 @@ def build_all(game_dir: str, dest_app: str, res_dir: str, bundle_game: bool, sav
         if os.path.isfile(icns_src):
             shutil.copy2(icns_src, os.path.join(res_out, "Recompetta.icns"))
 
+        has_asset_catalog = False
+        if os.path.isfile(assets_car_src):
+            shutil.copy2(assets_car_src, os.path.join(res_out, "Assets.car"))
+            has_asset_catalog = True
+
         if bundle_game:
             emit_progress(94, "Bundling Bayonetta game files into Recompetta.app...")
             t_clone = time.time()
@@ -509,7 +517,11 @@ def build_all(game_dir: str, dest_app: str, res_dir: str, bundle_game: bool, sav
                 if v:
                     app_version = v
 
-        write_info_plist(os.path.join(stage_app, "Contents", "Info.plist"), app_version)
+        write_info_plist(
+            os.path.join(stage_app, "Contents", "Info.plist"),
+            app_version,
+            has_asset_catalog=has_asset_catalog,
+        )
         emit_progress(95, "Signing Recompetta.app...")
         t_sign = time.time()
         run_step([tc["codesign"], "--force", "--deep", "--sign", "-", stage_app])
