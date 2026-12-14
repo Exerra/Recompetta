@@ -14,7 +14,7 @@ Statically recompiled from the original 32-bit x86 `Bayonetta.exe` into C and pa
 
 ---
 
-> **Status: Playable (work in progress).** The game runs end-to-end on Apple Silicon — Metal rendering, high refresh rate gameplay, audio, DualSense & Xbox controllers, saves, and optional Steamworks features are all working. A handful of shader effects and edge cases are still being polished, so expect the occasional visual quirk. Bug reports and pull requests are always welcome.
+> **Status: Playable.** Recompetta should work well on Apple Silicon, and in my testing it has worked well end-to-end — Metal rendering, high refresh rate gameplay, audio, DualSense & Xbox controllers, saves, and optional Steamworks features are all working. If you do run into any issues, bug reports and pull requests are always welcome.
 >
 > **No game data is included.** You must own a legitimate Steam copy of Bayonetta (App ID `460790`) and provide your own files.
 
