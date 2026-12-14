@@ -33,8 +33,9 @@ The installer contains **zero copyrighted game code or assets**. It ships the cl
    ```
 2. **Install Command Line Tools (if prompted).**
    If Apple's Command Line Tools aren't installed yet, click **Install Tools…** right in the installer window.
-3. **Point it at your Bayonetta folder.**
-   Drag your Steam `Bayonetta` folder (`Bayonetta.exe` + `data/`) onto the window or click **Choose Folder…**. Existing Steam, CrossOver, Whisky, and `GameFile` installs are detected automatically.
+3. **Provide or download your Bayonetta files.**
+   - **Download directly in the installer:** Click **Download from Steam…** to sign in with the **Steam Mobile App (QR code)** or your **Steam username & password** (with Steam Guard 2FA). The installer downloads the official native Apple Silicon [SteamRE/DepotDownloader](https://github.com/SteamRE/DepotDownloader) on demand (SHA-256 verified), fetches your owned Windows copy of Bayonetta (`460790` / depot `460792`, ~10.5 GB), and automatically cleans up the temporary cache after bundling.
+   - **Or use an existing folder:** Drag your Steam `Bayonetta` folder (`Bayonetta.exe` + `data/`) onto the window or click **Choose Folder…**. Existing Steam, CrossOver, Whisky, and `GameFile` installs are detected automatically.
 4. **Install `Recompetta.app`.**
    Install straight into `/Applications` or save to a folder of your choice. Keep **Copy game files into Recompetta.app** checked (uses instant zero-copy APFS cloning on the same drive) for a single self-contained app bundle.
 5. **Upgrading later is effortless.**
@@ -272,5 +273,6 @@ Recompetta is licensed under the **GNU General Public License v3.0 or later** ([
 - **Bayonetta High Refresh Rate / FPS Fix 1.2.0** (0BSD) — adapted for Recompetta's native high refresh rate timing runtime.
 - **[XRC](https://github.com/ps4star/XRC)** (The Unlicense) — static x86-to-C recompiler.
 - **[SDL3](https://libsdl.org/)** (zlib License) — input and DualSense controller backend.
+- **[DepotDownloader](https://github.com/SteamRE/DepotDownloader)** (GPL-2.0) — optionally downloaded on demand by the installer (SHA-256 verified, not bundled) to fetch your owned Steam copy of Bayonetta.
 
 > **Legal:** This repository contains no copyrighted game code, data, or assets from Bayonetta, and no binaries or SDK headers from Valve. Bayonetta is a trademark of SEGA. Recompetta is an independent fan project and is not affiliated with SEGA, PlatinumGames, or Valve.

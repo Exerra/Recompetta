@@ -172,6 +172,7 @@ cp "$ROOT/recomp/overrides/Bayonetta/ovr_crt.c" "$APP/Contents/Resources/overrid
 # Copy pipeline scripts
 for py in \
     tools/installer/build_recompetta.py \
+    tools/installer/steam_download.py \
     tools/gen_func_map.py \
     tools/patch_recomp_gen.py \
     tools/apply_hrr_patches.py \
@@ -182,6 +183,7 @@ do
     cp "$ROOT/$py" "$APP/Contents/Resources/pipeline/"
 done
 chmod 755 "$APP/Contents/Resources/pipeline/build_recompetta.py"
+chmod 755 "$APP/Contents/Resources/pipeline/steam_download.py"
 
 # Compile Recompetta.icon into Assets.car + Recompetta.icns (falls back to Recompetta.png)
 "$ROOT/tools/compile_app_icon.sh" "$APP/Contents/Resources" Recompetta
@@ -258,7 +260,10 @@ HOW TO INSTALL
 2. If prompted, click "Install Tools..." to install Apple's Command Line Tools
    (no Homebrew, CMake, Ninja, or Odin needed).
 
-3. Drag your Bayonetta folder onto the window (or click "Choose Folder...").
+3. Point it at your Bayonetta folder (drag onto the window or click "Choose Folder..."),
+   OR click "Download from Steam..." to sign in with the Steam Mobile App (QR code)
+   or your Steam username & password and download your owned copy directly inside
+   the installer (downloads official SteamRE DepotDownloader on demand).
 
 4. Choose whether to install Recompetta.app automatically into /Applications
    or save it to a folder of your choice (so you can drag it to Applications).
